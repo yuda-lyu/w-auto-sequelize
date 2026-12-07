@@ -10,6 +10,143 @@ Fork from: [sequelize-auto](https://github.com/sequelize/sequelize-auto)
 [![npm download](https://img.shields.io/npm/dm/w-auto-sequelize.svg)](https://npmjs.org/package/w-auto-sequelize) 
 [![jsdelivr download](https://img.shields.io/jsdelivr/npm/hm/w-auto-sequelize.svg)](https://www.jsdelivr.com/package/npm/w-auto-sequelize)
 
+## 定位
+依資料庫結構自動產生Sequelize模型檔之工具
+
+## 何時用 / 不適用
+- 適用:既有資料庫(mysql、mariadb、postgres、mssql、sqlite)要產生對應之Sequelize模型檔
+- 適用:要取得各表之欄位型別、主鍵與外鍵資訊(resolve之`tables`與`foreignKeys`)
+- 不適用:對資料表做新增、查詢、更新、刪除,請用`w-orm-reladb`
+- 不適用:由模型反向建立或遷移資料表(本套件只讀取資料庫結構)
+
+## API 一覽
+<!-- wpt:api:start files=WAutoSequelize.mjs -->
+
+| 名稱 | 參數 | 說明 |
+| --- | --- | --- |
+| WAutoSequelize | [opt], [opt.database], [opt.username], [opt.password], [opt.dialect], [opt.directory], [opt.host], [opt.port], [opt.storage], [opt.logging], [opt.logDetail], [opt.funLog] | 由指定資料庫生成各表的models資料 |
+
+<!-- wpt:api:end -->
+
+## Installation
+
+### Using npm(ES6 module):
+```alias
+npm i w-auto-sequelize
+```
+
+#### Example for generate:
+> **Link:** [[dev source code](https://github.com/yuda-lyu/w-auto-sequelize/blob/master/g.mjs)]
+```alias
+import was from 'w-auto-sequelize'
+
+//opt
+let opt = {
+    database: 'worm',
+    username: 'username',
+    password: 'password',
+    dialect: 'mssql',
+    directory: './models',
+    host: 'localhost',
+    port: 1433,
+}
+
+was(opt)
+    .then((res) => {
+        console.log(JSON.stringify(res, null, 4))
+    })
+    .catch((err) => {
+        console.log(err)
+    })
+
+// then => {
+//     "tables": {
+//         "users": {
+//             "id": {
+//                 "type": "VARCHAR(50)",
+//                 "allowNull": false,
+//                 "defaultValue": null,
+//                 "primaryKey": true,
+//                 "autoIncrement": false,
+//                 "comment": null,
+//                 "foreignKey": {
+//                     "source_table": "users",
+//                     "constraint_name": "PK_users",
+//                     "source_column": "id",
+//                     "target_table": null,
+//                     "target_column": null,
+//                     "constraint_type": "PRIMARY KEY",
+//                     "is_identity": false,
+//                     "isPrimaryKey": true
+//                 }
+//             },
+//             "name": {
+//                 "type": "NVARCHAR(50)",
+//                 "allowNull": true,
+//                 "defaultValue": null,
+//                 "primaryKey": false,
+//                 "autoIncrement": false,
+//                 "comment": null
+//             },
+//             "value": {
+//                 "type": "FLOAT",
+//                 "allowNull": true,
+//                 "defaultValue": null,
+//                 "primaryKey": false,
+//                 "autoIncrement": false,
+//                 "comment": null
+//             }
+//         }
+//     },
+//     "foreignKeys": {
+//         "users": {
+//             "id": {
+//                 "source_table": "users",
+//                 "constraint_name": "PK_users",
+//                 "source_column": "id",
+//                 "target_table": null,
+//                 "target_column": null,
+//                 "constraint_type": "PRIMARY KEY",
+//                 "is_identity": false,
+//                 "isPrimaryKey": true
+//             }
+//         }
+//     }
+// }
+```
+
+## 用法
+
+以sqlite示範(資料庫驅動須另行安裝:`npm i sqlite3`):
+
+```alias
+import { Sequelize, DataTypes } from 'sequelize'
+import was from 'w-auto-sequelize'
+
+//建一個示範資料庫
+let sq = new Sequelize({ dialect: 'sqlite', storage: './demo.sqlite', logging: false })
+sq.define('users', {
+    id: { type: DataTypes.STRING(50), primaryKey: true },
+    name: DataTypes.STRING(50),
+}, { freezeTableName: true, timestamps: false })
+await sq.sync()
+await sq.close()
+
+//依資料庫結構產生模型檔至./models
+//database、username、password、dialect、port皆必給; sqlite亦同: 帳密給任意非空字串, port給任意正整數
+let res = await was({
+    database: 'demo',
+    username: 'u',
+    password: 'p',
+    port: 1,
+    dialect: 'sqlite',
+    storage: './demo.sqlite',
+    directory: './models',
+})
+console.log(Object.keys(res.tables))
+// => [ 'users' ]
+```
+
 ## Documentation
 To view documentation or get support, visit [docs](https://yuda-lyu.github.io/w-auto-sequelize/WAutoSequelize.html).
 
@@ -117,90 +254,3 @@ Only what is printed changes. The value the returned promise resolves with, the 
 - In 1.0.51 a step that failed was still only reported, not rejected (as before). That has changed since: see "Breaking changes: failures reject the promise". If you relied on a log scraper that matched the former `console.error` text, match the label instead.
 - The summary may name the error class and machine code (`errType`, `errCode`); they are program identifiers, not data.
 - Not covered: a `Sequelize` instance passed as `database` (not documented; the option is a string) keeps its own logger, which this package cannot reach; `host` and the database name (other than a sqlite file path) are not credentials and can appear in `logDetail` and `funLog` details; a password of fewer than 4 characters is not masked in rejection values (it is in details); warnings that Node.js or a driver raises itself (for example a deprecation warning, `process.emitWarning`).
-
-## Installation
-
-### Using npm(ES6 module):
-```alias
-npm i w-auto-sequelize
-```
-
-#### Example for generate:
-> **Link:** [[dev source code](https://github.com/yuda-lyu/w-auto-sequelize/blob/master/g.mjs)]
-```alias
-import was from 'w-auto-sequelize'
-
-//opt
-let opt = {
-    database: 'worm',
-    username: 'username',
-    password: 'password',
-    dialect: 'mssql',
-    directory: './models',
-    host: 'localhost',
-    port: 1433,
-}
-
-was(opt)
-    .then((res) => {
-        console.log(JSON.stringify(res, null, 4))
-    })
-    .catch((err) => {
-        console.log(err)
-    })
-
-// then => {
-//     "tables": {
-//         "users": {
-//             "id": {
-//                 "type": "VARCHAR(50)",
-//                 "allowNull": false,
-//                 "defaultValue": null,
-//                 "primaryKey": true,
-//                 "autoIncrement": false,
-//                 "comment": null,
-//                 "foreignKey": {
-//                     "source_table": "users",
-//                     "constraint_name": "PK_users",
-//                     "source_column": "id",
-//                     "target_table": null,
-//                     "target_column": null,
-//                     "constraint_type": "PRIMARY KEY",
-//                     "is_identity": false,
-//                     "isPrimaryKey": true
-//                 }
-//             },
-//             "name": {
-//                 "type": "NVARCHAR(50)",
-//                 "allowNull": true,
-//                 "defaultValue": null,
-//                 "primaryKey": false,
-//                 "autoIncrement": false,
-//                 "comment": null
-//             },
-//             "value": {
-//                 "type": "FLOAT",
-//                 "allowNull": true,
-//                 "defaultValue": null,
-//                 "primaryKey": false,
-//                 "autoIncrement": false,
-//                 "comment": null
-//             }
-//         }
-//     },
-//     "foreignKeys": {
-//         "users": {
-//             "id": {
-//                 "source_table": "users",
-//                 "constraint_name": "PK_users",
-//                 "source_column": "id",
-//                 "target_table": null,
-//                 "target_column": null,
-//                 "constraint_type": "PRIMARY KEY",
-//                 "is_identity": false,
-//                 "isPrimaryKey": true
-//             }
-//         }
-//     }
-// }
-```
