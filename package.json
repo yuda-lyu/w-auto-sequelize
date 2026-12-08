@@ -1,6 +1,6 @@
 {
   "name": "w-auto-sequelize",
-  "version": "1.0.111",
+  "version": "1.0.112",
   "description": "依資料庫結構自動產生Sequelize模型檔之工具",
   "main": "dist/w-auto-sequelize.umd.js",
   "dependencies": {
@@ -8,12 +8,12 @@
     "eslint": "^8.57.1",
     "lodash": "^4.18.1",
     "sequelize": "^6.37.8",
-    "wsemi": "^1.9.108"
+    "wsemi": "^1.9.109"
   },
   "devDependencies": {
     "mssql": "^12.8.3",
     "sqlite3": "^6.0.1",
-    "w-package-tools": "^1.1.39"
+    "w-package-tools": "^1.1.40"
   },
   "scripts": {
     "test": "mocha --parallel \"test/*.test.mjs\" --timeout 180000",
