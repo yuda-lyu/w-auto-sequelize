@@ -1,6 +1,8 @@
 import assert from 'assert'
 import vm from 'vm'
 import { createRequire } from 'module'
+import cvJsStr from 'wsemi/src/cvJsStr.mjs'
+import cvJsKey from 'wsemi/src/cvJsKey.mjs'
 import { DANGER } from './tools/dangerStrs.mjs'
 
 let require = createRequire(import.meta.url)
@@ -8,6 +10,9 @@ let { jsStr, jsKey, jsProp, jsVal, jsEnum, jsPlain, jsLen, isFnDefault, parseEnu
 
 
 //rulebook R12: 寫入模型檔之外來文字之單一出口(src/js-str.js)之單元測試; 以vm求值字面值, 與原文逐字比對(往返)
+//字串字面值之跳脫規則(須跳脫之字元與寫法)之擁有者為wsemi之cvJsStr與cvJsKey(第1238項起; 其單元測試在wsemi: 全碼元、隨機、代理字元邊界、引號與非字串之處置),
+//本檔保留: ①接線案(jsStr、jsKey及其呼叫者jsProp、jsVal、jsPlain、jsEnum確實把文字與引號交給wsemi之函數, 輸出與之逐字相同, 並求值往返)、②包裝自身之語意(非字串先轉字串、引號之取值、計算鍵)、
+//③寫法釘住(wsemi升版若改變跳脫寫法, 使用端之模型檔內容即變, 此類案須轉紅以提醒評估)、④未改動之其餘函數(jsLen、parseEnum、isFnDefault等)
 
 //RAW, 字面值內不得出現之原始字元(控制字元、DEL、C1、行終止字元、雙向控制字元)
 // eslint-disable-next-line no-control-regex
@@ -18,19 +23,6 @@ function ev(code) {
     let ctx = vm.createContext({})
     let v = vm.runInContext(code, ctx)
     return { v, globals: Object.getOwnPropertyNames(ctx) }
-}
-
-
-//rng, 固定種子之偽亂數(mulberry32), 使隨機案可重現
-function rng(seed) {
-    let a = seed >>> 0
-    return () => {
-        a = (a + 0x6d2b79f5) >>> 0
-        let t = a
-        t = Math.imul(t ^ (t >>> 15), t | 1)
-        t ^= t + Math.imul(t ^ (t >>> 7), t | 61)
-        return ((t ^ (t >>> 14)) >>> 0) / 4294967296
-    }
 }
 
 
@@ -52,46 +44,24 @@ describe('unit-jsstr (R12 src/js-str.js)', function() {
             }
         })
 
-        it('往返: 全部65536個UTF-16碼元各自(含代理字元之單獨出現)', function() {
-            //每256個碼元一組, 逐組求值並逐位比對(共用一個context, 以免建立數萬個context)
-            let shared = vm.createContext({})
-            for (let base = 0; base < 65536; base += 256) {
-                let s = ''
-                for (let i = 0; i < 256; i++) {
-                    s += String.fromCharCode(base + i)
-                }
-                let v = vm.runInContext(jsStr(s), shared)
-                assert.strictEqual(v.length, s.length)
-                for (let i = 0; i < 256; i++) {
-                    if (v.charCodeAt(i) !== s.charCodeAt(i)) {
-                        assert.fail(`碼元 U+${(base + i).toString(16)} 往返後為 U+${v.charCodeAt(i).toString(16)}`)
-                    }
-                }
-                //單獨每個碼元亦逐一(雙引號)求值
-                for (let i = 0; i < 256; i++) {
-                    let c = String.fromCharCode(base + i)
-                    assert.strictEqual(vm.runInContext(jsStr(c, '"'), shared), c, `U+${(base + i).toString(16)}`)
-                }
+        it('接線: jsStr輸出與wsemi之cvJsStr逐字相同(語料每一筆、單引號與雙引號), 非字串者先轉字串後之輸出亦同', function() {
+            //包裝只做兩件事: 非字串先轉字串、把quote放入opt交給cvJsStr; 輸出之跳脫規則完全由wsemi決定
+            let extra = ['a\u{0}b', '\u{0}', 'a\u{d800}b', 'a\u{dc00}', '\u{d83d}', 'a\u{1f600}b', '', '\\', '\'', '"']
+            for (let s of [...DANGER.map(([, t]) => t), ...extra]) {
+                assert.strictEqual(jsStr(s), cvJsStr(s, { quote: '\'' }), `單引號 ${JSON.stringify(s)}`)
+                assert.strictEqual(jsStr(s, '\''), cvJsStr(s, { quote: '\'' }), `單引號(明給) ${JSON.stringify(s)}`)
+                assert.strictEqual(jsStr(s, '"'), cvJsStr(s, { quote: '"' }), `雙引號 ${JSON.stringify(s)}`)
             }
-            assert.deepStrictEqual(Object.getOwnPropertyNames(shared), [])
+            for (let v of [5, null, undefined, true, 1.5, 10n, [], ['a\'b'], {}, new Date(0)]) {
+                assert.strictEqual(jsStr(v), cvJsStr(String(v), { quote: '\'' }), `非字串 ${typeof v}`)
+            }
         })
 
-        it('往返: 隨機字串(固定種子, 取自含危險字元之字元池, 長度0~40)', function() {
-            let pool = ['\'', '"', '\\', '\n', '\r', '\u{0}', '\u{2028}', '\u{2029}', '`', '$', '{', '}', '/', '*', 'a', 'b', '1', ' ', '\u{d800}', '\u{dc00}', '\u{d83d}', '\u{de00}', '\u{202e}', '\u{85}', '\u{7f}', '使', 'N', '(', ')', ';', 'x', 'u', '0']
-            let r = rng(20261215)
-            for (let n = 0; n < 3000; n++) {
-                let len = Math.floor(r() * 41)
-                let s = ''
-                for (let i = 0; i < len; i++) {
-                    s += pool[Math.floor(r() * pool.length)]
-                }
-                let q = r() < 0.5 ? '\'' : '"'
-                let lit = jsStr(s, q)
-                let { v, globals } = ev(lit)
-                assert.strictEqual(v, s, `案${n} ${JSON.stringify(s)}`)
-                assert.deepStrictEqual(globals, [])
-                assert.ok(!RAW.test(lit.slice(1, -1)))
+        it('引號之取值: 只有雙引號字串為雙引號, 其餘(未給、單引號、反引號、數字、null、其他字串)皆為單引號', function() {
+            for (let q of [undefined, '\'', '`', 5, null, 'x', '', '""', 0, false, {}]) {
+                assert.strictEqual(jsStr('o\'k"', q), '\'o\\\'k"\'', `quote=${String(q)}`)
             }
+            assert.strictEqual(jsStr('o\'k"', '"'), '"o\'k\\""')
         })
 
         it('不含需跳脫字元之文字原樣置於引號內(英數、底線、空白、中文、成對代理字元之emoji); 所用引號以外之引號不跳脫', function() {
@@ -107,7 +77,7 @@ describe('unit-jsstr (R12 src/js-str.js)', function() {
             assert.strictEqual(jsStr('', '"'), '""')
         })
 
-        it('跳脫之固定寫法: 反斜線、簡寫(\\n \\r \\t \\b \\f \\v)、NUL為\\x00(不用\\0以免其後數字成為八進位)、C0為\\xHH、U+2028與U+2029為\\u2028與\\u2029、單獨代理字元為\\uHHHH', function() {
+        it('寫法釘住(wsemi升版若改寫法則轉紅, 提醒評估對模型檔內容之影響): 跳脫之固定寫法: 反斜線、簡寫(\\n \\r \\t \\b \\f \\v)、NUL為\\x00(不用\\0以免其後數字成為八進位)、C0為\\xHH、U+2028與U+2029為\\u2028與\\u2029、單獨代理字元為\\uHHHH', function() {
             assert.strictEqual(jsStr('a\\b'), '\'a\\\\b\'')
             assert.strictEqual(jsStr('a\nb\rc\td\be\ff\u{b}g'), '\'a\\nb\\rc\\td\\be\\ff\\vg\'')
             assert.strictEqual(jsStr('\u{0}1'), '\'\\x001\'')
@@ -118,7 +88,7 @@ describe('unit-jsstr (R12 src/js-str.js)', function() {
             assert.strictEqual(jsStr('\u{dc00}\u{d800}'), '\'\\udc00\\ud800\'')
         })
 
-        it('代理字元之邊界(字面值之寫法逐字): 成對者(U+10000、U+10FFFF與兩端之組合)原樣保留; 單獨者(高代理接高代理或BMP字元、單獨之高或低代理、碼元範圍之首尾)跳脫為\\uHHHH; 緊鄰之BMP字元(U+D7FF、U+E000)原樣', function() {
+        it('寫法釘住: 代理字元之邊界(字面值之寫法逐字): 成對者(U+10000、U+10FFFF與兩端之組合)原樣保留; 單獨者(高代理接高代理或BMP字元、單獨之高或低代理、碼元範圍之首尾)跳脫為\\uHHHH; 緊鄰之BMP字元(U+D7FF、U+E000)原樣', function() {
             //往返測試(上一案與全碼元案)分不出「成對原樣」與「成對各自跳脫」之差(求值後同字串), 此處逐字比對寫法
             let u = (...ns) => String.fromCharCode(...ns)
             let esc = (n) => '\\u' + n.toString(16).padStart(4, '0')
@@ -174,6 +144,26 @@ describe('unit-jsstr (R12 src/js-str.js)', function() {
             //對照: 字串寫法之__proto__為設定原型(自有屬性消失), 故須計算鍵
             let bad = ev('({\'__proto__\': {}})').v
             assert.deepStrictEqual(Object.getOwnPropertyNames(bad), [])
+        })
+
+        it('jsKey接線: 輸出與wsemi之cvJsKey逐字相同(語料每一筆, 預設單引號), 且求值為自有鍵、鍵名與原文逐字相同', function() {
+            //cvJsKey未給quote時為單引號(與本套件舊寫法相同; 另一個自有套件之模型檔產生器明給雙引號, 不在此)
+            let extra = ['a\u{0}b', 'a\u{d800}b', '\u{dc00}', 'a\u{1f600}b', '', '__proto__', 'constructor', 'toString', 'hasOwnProperty']
+            for (let s of [...DANGER.map(([, t]) => t), ...extra]) {
+                assert.strictEqual(jsKey(s), cvJsKey(s), `輸出 ${JSON.stringify(s)}`)
+                let { v: o, globals } = ev('({' + jsKey(s) + ': 1})')
+                assert.deepStrictEqual(Object.getOwnPropertyNames(o), [s], `鍵 ${JSON.stringify(s)}`)
+                assert.deepStrictEqual(globals, [])
+            }
+        })
+
+        it('jsKey對非字串: 先轉為字串(同jsStr), 轉出之字串為__proto__者亦為計算鍵; 無法轉為字串者拋TypeError', function() {
+            //舊寫法以嚴格相等判斷__proto__, 轉字串後為__proto__之物件會得到字串寫法(設定原型); 改為先轉字串後一律為計算鍵(與jsProp先轉字串之語意一致)
+            assert.strictEqual(jsKey(5), '\'5\'')
+            assert.strictEqual(jsKey(null), '\'null\'')
+            assert.strictEqual(jsKey({ toString: () => 'a\'b' }), '\'a\\\'b\'')
+            assert.strictEqual(jsKey({ toString: () => '__proto__' }), '[\'__proto__\']')
+            assert.throws(() => jsKey(Object.create(null)), TypeError)
         })
 
         it('jsProp: 識別字原樣, 其餘(含__proto__)同jsKey', function() {

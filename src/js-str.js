@@ -2,15 +2,14 @@
 
 //寫入模型檔(JS原始碼)之外來文字之單一出口(rulebook R12): 資料庫內之名稱、型別、預設值、註解、列舉值是資料, 不可信也不保證只含英數;
 //寫入模型檔之每一段外來文字一律經本檔函數轉為JS字串字面值(或由字串字面值組成之固定形狀), 其內容永遠只是字串, 不會成為程式碼;
-//本檔為CommonJS(auto-sequelize.js無法同步載入ESM), 不依賴任何套件
+//字串字面值之跳脫規則(須跳脫之字元範圍與寫法)之擁有者為wsemi之cvJsStr、cvJsKey(第1238項起), 本檔之jsStr、jsKey為其薄包裝, 不自備跳脫表;
+//本檔為CommonJS(auto-sequelize.js無法同步載入ESM), 以require取wsemi之ESM檔(cvJsStr.mjs、cvJsKey.mjs): Node之require()載入ESM回傳命名空間物件(含__esModule), 函式為其default(於Node v24.22.1實測, 較舊版本未測);
+//建置為UMD時(dist)由rollup之commonjs外掛內嵌, 其回傳之形狀同為命名空間物件(有測試於src與dist兩種載入方式驗證)
 
 
-//ESC, 需跳脫之字元: 反斜線、控制字元(C0含NUL與換行、DEL、C1)、行分隔與段分隔(U+2028、U+2029)、雙向控制字元(U+200E、U+200F、U+202A~U+202E、U+2066~U+2069, 使原始碼顯示與實際內容不同)
-// eslint-disable-next-line no-control-regex
-let RE_ESC = /[\\\u0000-\u001f\u007f-\u009f\u{200e}\u{200f}\u{2028}\u{2029}\u{202a}-\u{202e}\u{2066}-\u{2069}]/u
-
-//NAMED, 有簡寫之跳脫(其餘一律\xHH或\uHHHH; NUL不用\0, 以免其後接數字時成為八進位跳脫)
-let NAMED = { '\b': '\\b', '\t': '\\t', '\n': '\\n', '\v': '\\v', '\f': '\\f', '\r': '\\r', '\\': '\\\\' }
+//cvJsStr、cvJsKey, wsemi之字串字面值出口(ESM之default匯出)
+let cvJsStr = require('wsemi/src/cvJsStr.mjs').default
+let cvJsKey = require('wsemi/src/cvJsKey.mjs').default
 
 //RE_ID, 可不加引號當屬性名之識別字
 let RE_ID = /^[A-Za-z_$][A-Za-z0-9_$]*$/
@@ -19,65 +18,19 @@ let RE_ID = /^[A-Za-z_$][A-Za-z0-9_$]*$/
 let RE_FN = /^[A-Za-z_$][A-Za-z0-9_$]*(\.[A-Za-z_$][A-Za-z0-9_$]*)*\(\)$/
 
 
-//hex, 轉為固定位數之小寫十六進位
-function hex(n, len) {
-    let s = n.toString(16)
-    while (s.length < len) {
-        s = '0' + s
-    }
-    return s
-}
-
-
-//jsStr, 任意文字轉為JS字串字面值(含起訖引號): quote為'\''(預設)或'"'; 跳脫反斜線、所用之引號、控制字元(含換行與NUL)、U+2028、U+2029、雙向控制字元與單獨之代理字元(成對之代理字元原樣保留);
-//不含上列字元之文字(如英數、底線、空白、中文)原樣置於引號內; 非字串者先以String(v)轉為字串, 無法轉換者(如無原型之物件、toString拋錯者)拋TypeError(由呼叫端轉為reject)
+//jsStr, 任意文字轉為JS字串字面值(含起訖引號): quote為'\''(預設)或'"'(其餘值視為單引號), 跳脫規則由wsemi之cvJsStr擁有(反斜線、所用之引號、控制字元含換行與NUL、U+2028、U+2029、雙向控制字元與單獨之代理字元, 成對之代理字元原樣保留);
+//非字串者先以String(v)轉為字串(cvJsStr對非字串拋錯, 故轉換在本函數), 無法轉換者(如無原型之物件、toString拋錯者)拋TypeError(由呼叫端轉為reject)
 function jsStr(v, quote) {
-    let q = quote === '"' ? '"' : '\''
     let s = typeof v === 'string' ? v : String(v)
-    let out = ''
-    for (let i = 0; i < s.length; i++) {
-        let c = s[i]
-        let n = s.charCodeAt(i)
-        if (c === q) {
-            out += '\\' + q
-        }
-        else if (n >= 0xd800 && n <= 0xdbff) {
-            //高代理字元: 其後接低代理字元者成對保留, 否則單獨者跳脫
-            let m = i + 1 < s.length ? s.charCodeAt(i + 1) : 0
-            if (m >= 0xdc00 && m <= 0xdfff) {
-                out += c + s[i + 1]
-                i++
-            }
-            else {
-                out += '\\u' + hex(n, 4)
-            }
-        }
-        else if (n >= 0xdc00 && n <= 0xdfff) {
-            out += '\\u' + hex(n, 4)
-        }
-        else if (RE_ESC.test(c)) {
-            if (Object.prototype.hasOwnProperty.call(NAMED, c)) {
-                out += NAMED[c]
-            }
-            else if (n <= 0xff) {
-                out += '\\x' + hex(n, 2)
-            }
-            else {
-                out += '\\u' + hex(n, 4)
-            }
-        }
-        else {
-            out += c
-        }
-    }
-    return q + out + q
+    return cvJsStr(s, { quote })
 }
 
 
-//jsKey, 物件字面值之屬性名: 一律為字串字面值; '__proto__'於物件字面值之字串寫法會設定原型而非自有屬性, 故改為計算鍵['__proto__']
+//jsKey, 物件字面值之屬性名(單引號): 一律為字串字面值; '__proto__'於物件字面值之字串寫法會設定原型而非自有屬性, 故改為計算鍵['__proto__'](由wsemi之cvJsKey擁有);
+//非字串者先以String(name)轉為字串, 同jsStr
 function jsKey(name) {
-    let lit = jsStr(name)
-    return name === '__proto__' ? '[' + lit + ']' : lit
+    let s = typeof name === 'string' ? name : String(name)
+    return cvJsKey(s)
 }
 
 

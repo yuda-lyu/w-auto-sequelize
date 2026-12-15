@@ -5,7 +5,7 @@ import { scan, summarize } from './tools/wrapScan.mjs'
 
 
 //rulebook R12 守門測試: 掃描 src 內組成模型檔文字與SQL之串接站點, 外來值(資料庫內之名稱、型別、預設值、註解、列舉值、選項值)未經核可之包裝即失敗;
-//預設拒絕: 只有核可之包裝函數呼叫(js-str之jsStr等、dialects之escMysql等)與下列已審查之非外來值運算式可直接串接; 筆數釘住, 新增或搬動站點須回來審查並更新此表(更新方式見sgud/rule/rulebook.md R12)
+//預設拒絕: 只有核可之包裝函數呼叫(js-str之jsStr等〔其跳脫規則由wsemi之cvJsStr、cvJsKey擁有, 見G3〕、dialects之escMysql等)與下列已審查之非外來值運算式可直接串接; 筆數釘住, 新增或搬動站點須回來審查並更新此表(更新方式見sgud/rule/rulebook.md R12)
 
 let read = (f) => fs.readFileSync(path.resolve(f), 'utf8')
 
@@ -181,6 +181,67 @@ describe('unit-wrapguard (R12 守門: 外來值串接站點須經核可之包裝
             }
             //變異點之總數與被抓到之數須相同(有些呼叫之結果不在串接脈絡內, 如指派給變數者, 另由api-modelfile之vm載入測試涵蓋)
             assert.ok(n >= 14, `被抓到之變異只有 ${n} 個`)
+        })
+    })
+
+
+    describe('G3 JS字串字面值之跳脫規則只有wsemi擁有(第1238項): js-str.js為其薄包裝, 其餘檔不直接使用', function() {
+        //strip, 去除註解(區塊註解、整行註解、行尾註解)後之程式文字; 被檢之檔無含//之字串或正規式字面值
+        let strip = (code) => code.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '').replace(/\s\/\/.*$/gm, '')
+        let count = (code, re) => code.split(re).length - 1
+
+        //check, 回傳違規清單: jsCode為js-str.js之原文, others為{ 檔名: 原文 }
+        let check = (jsCode, others) => {
+            let ps = []
+            let c = strip(jsCode)
+            for (let fn of ['cvJsStr', 'cvJsKey']) {
+                if (count(c, new RegExp(`let ${fn} = require\\('wsemi/src/${fn}\\.mjs'\\)\\.default`)) !== 1) {
+                    ps.push(`js-str.js須恰有一處以require取wsemi之${fn}(default)`)
+                }
+            }
+            if (count(c, /return cvJsStr\(s, \{ quote \}\)/) !== 1) {
+                ps.push('jsStr須恰有一處交由cvJsStr(s, { quote })')
+            }
+            if (count(c, /return cvJsKey\(s\)/) !== 1) {
+                ps.push('jsKey須恰有一處交由cvJsKey(s)')
+            }
+            for (let w of ['RE_ESC', 'NAMED', 'hex', 'charCodeAt', 'fromCharCode', 'codePointAt', 'toString\\(16\\)']) {
+                if (new RegExp(`\\b${w}`).test(c)) {
+                    ps.push(`js-str.js含自備跳脫之跡象: ${w}`)
+                }
+            }
+            for (let [f, code] of Object.entries(others)) {
+                if (/\bcv(JsStr|JsKey)\b/.test(strip(code))) {
+                    ps.push(`${f}不得直接使用cvJsStr、cvJsKey(須經js-str.js之jsStr、jsKey)`)
+                }
+            }
+            return ps
+        }
+
+        let GOOD = 'let cvJsStr = require(\'wsemi/src/cvJsStr.mjs\').default\nlet cvJsKey = require(\'wsemi/src/cvJsKey.mjs\').default\nfunction jsStr(v, quote) {\n    let s = typeof v === \'string\' ? v : String(v)\n    return cvJsStr(s, { quote })\n}\nfunction jsKey(name) {\n    let s = typeof name === \'string\' ? name : String(name)\n    return cvJsKey(s)\n}\n'
+
+        it('G3 盲點自檢: 良好之夾具無違規; 各種違規寫法(自備跳脫表、改回自寫、漏接cvJsKey、其他檔直接用cvJsStr)皆被抓到, 註解內之字樣不算', function() {
+            assert.deepStrictEqual(check(GOOD, { 'a.js': 'let x = jsStr(a)' }), [])
+            assert.deepStrictEqual(check('// RE_ESC charCodeAt cvJsStr(s)\n/* NAMED */\n' + GOOD, {}), [], '註解內之字樣不算')
+            assert.deepStrictEqual(check(GOOD + 'let RE_ESC = /x/g\n', {}), ['js-str.js含自備跳脫之跡象: RE_ESC'])
+            assert.deepStrictEqual(check(GOOD + 'let NAMED = {}\n', {}), ['js-str.js含自備跳脫之跡象: NAMED'])
+            assert.deepStrictEqual(check(GOOD + 'function hex(n) { return n.toString(16) }\n', {}), ['js-str.js含自備跳脫之跡象: hex', 'js-str.js含自備跳脫之跡象: toString\\(16\\)'])
+            assert.deepStrictEqual(check(GOOD + 'let c = s.charCodeAt(0)\n', {}), ['js-str.js含自備跳脫之跡象: charCodeAt'])
+            assert.deepStrictEqual(check(GOOD.replace('return cvJsStr(s, { quote })', 'return cvJsStr(s)'), {}), ['jsStr須恰有一處交由cvJsStr(s, { quote })'])
+            assert.deepStrictEqual(check(GOOD.replace('return cvJsKey(s)', 'return cvJsStr(s)'), {}), ['jsKey須恰有一處交由cvJsKey(s)'])
+            assert.deepStrictEqual(check(GOOD.replace(/let cvJsKey = [^\n]*\n/, ''), {}), ['js-str.js須恰有一處以require取wsemi之cvJsKey(default)'])
+            assert.deepStrictEqual(check(GOOD.replace('.default\nlet cvJsKey', '\nlet cvJsKey'), {}), ['js-str.js須恰有一處以require取wsemi之cvJsStr(default)'], '取default之寫法須釘住(不得猜測形狀)')
+            assert.deepStrictEqual(check(GOOD, { 'auto-sequelize.js': 'out += cvJsStr(a)' }), ['auto-sequelize.js不得直接使用cvJsStr、cvJsKey(須經js-str.js之jsStr、jsKey)'])
+            assert.deepStrictEqual(check(GOOD, { 'dialects.js': 'let k = cvJsKey(a)' }), ['dialects.js不得直接使用cvJsStr、cvJsKey(須經js-str.js之jsStr、jsKey)'])
+        })
+
+        it('G3 實檔: src/js-str.js以require取wsemi之cvJsStr、cvJsKey並交由其輸出, 不含自備之跳脫表; auto-sequelize.js與dialects.js不直接使用cvJsStr、cvJsKey', function() {
+            let others = {}
+            for (let f of fs.readdirSync(path.resolve('src')).filter((x) => /\.(js|mjs)$/.test(x) && x !== 'js-str.js')) {
+                others[f] = read(`src/${f}`)
+            }
+            assert.ok(Object.keys(others).length >= 5, '掃描之其餘src檔數過少')
+            assert.deepStrictEqual(check(read('src/js-str.js'), others), [])
         })
     })
 })
