@@ -75,14 +75,16 @@
     
     <dt class="tag-description">Description:</dt>
     <dd class="tag-description"><ul class="dummy"><li><p>由指定資料庫生成各表的models資料</p>
-<p>任一步失敗(建表清單、描述表或外鍵查詢失敗、建立輸出資料夾失敗、寫出模型檔失敗)皆reject，不以空結果或部分結果resolve，失敗時不寫出任何模型檔(寫出模型檔本身失敗者，已寫出之檔不回復)；資料庫沒有表不是失敗，resolve空結果</p>
+<p>任一步失敗(參數無效、缺少資料庫驅動、建表清單、描述表或外鍵查詢失敗、表名不可作為檔名、建立輸出資料夾失敗、寫出模型檔失敗)皆reject(不同步拋出)，不以空結果或部分結果resolve，失敗時不寫出任何模型檔(寫出模型檔本身失敗者，已寫出之檔不回復)；資料庫沒有表不是失敗，resolve空結果</p>
+<p>資料庫內之文字(表名、欄名、型別、預設值、註解、列舉值、外鍵之表名與欄名)一律只是資料：寫入模型檔時皆轉為字串字面值(跳脫反斜線、引號、控制字元、換行、U+2028、U+2029與單獨代理字元)，不會成為程式碼，名稱含引號等字元者照常產生；欄名或表名為__proto__、constructor等者於模型檔與回傳之tables皆保有。預設值僅於為函數呼叫形狀(識別字加())時以sequelize.fn寫出、日期型別之current_timestamp等固定關鍵字以sequelize.literal寫出，其餘一律為字串。外鍵查詢與表清單查詢中之表名、資料庫名與schema依方言跳脫</p>
+<p>寫出模型檔時，任一表名不可作為檔名(wsemi之isFileName判定：含路徑分隔字元、為.或..、含NUL，Windows另含&lt;&gt;:&quot;|?*與控制字元，或為空)者，整批reject固定字串'invalid table name: not usable as a file name (m of n tables, first at index i), no model file written'(不含該表名，只以筆數與序號定位)，先於建立輸出資料夾，不寫任何檔；directory為空值(只回傳結果)時不檢查</p>
 <p>診斷輸出(sql紀錄與錯誤)皆經wsemi之getDiag單一出口：預設只輸出固定標籤與不含個資之摘要(不含sql全文、資料值、錯誤原文、路徑)，sql紀錄預設關閉；資料庫帳號、密碼與sqlite檔案路徑於opt.logDetail與opt.funLog之細節皆以<em><strong>遮罩；reject與同步拋出之後端錯誤，其中的憑證(密碼、帳號:密碼、連線字串帳密)亦以</strong></em>遮罩(單獨帳號與儲存路徑不遮)</p></li></ul></dd>
     
 
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="WAutoSequelize.mjs.html">WAutoSequelize.mjs</a>, <a href="WAutoSequelize.mjs.html#line60">line 60</a>
+        <a href="WAutoSequelize.mjs.html">WAutoSequelize.mjs</a>, <a href="WAutoSequelize.mjs.html#line68">line 68</a>
     </li></ul></dd>
     
 
@@ -191,7 +193,7 @@
                 </td>
             
 
-            <td class="description last"><p>輸入設定物件，預設{}</p>
+            <td class="description last"><p>輸入設定物件，預設{}。以wsemi之getOptReader一次讀取其自有屬性(不讀原型鏈、不寫回opt)；須為一般物件(未給、null視為{})，陣列、函數、類別實例或不可讀(已撤銷之Proxy)者reject固定字串'invalid opt: must be a readable object'</p>
                 <h6>Properties</h6>
                 
 
@@ -254,7 +256,7 @@
                 </td>
             
 
-            <td class="description last"><p>輸入資料庫名稱字串，預設null</p></td>
+            <td class="description last"><p>輸入資料庫名稱字串，預設null。未給、null或''者reject'need database'；給了而非字串者reject'invalid opt.database: must be a string'(不回顯該值)</p></td>
         </tr>
 
     
@@ -294,7 +296,7 @@
                 </td>
             
 
-            <td class="description last"><p>輸入使用者名稱字串，預設null</p></td>
+            <td class="description last"><p>輸入使用者名稱字串，預設null。未給、null或''者reject'need username'；非字串者reject'invalid opt.username: must be a string'</p></td>
         </tr>
 
     
@@ -334,7 +336,7 @@
                 </td>
             
 
-            <td class="description last"><p>輸入密碼字串，預設null</p></td>
+            <td class="description last"><p>輸入密碼字串，預設null。未給、null或''者reject'need password'；非字串者reject'invalid opt.password: must be a string'</p></td>
         </tr>
 
     
@@ -374,7 +376,7 @@
                 </td>
             
 
-            <td class="description last"><p>輸入資料庫種類字串，預設null，可選'mysql', 'mariadb', 'sqlite', 'postgres', 'mssql'</p></td>
+            <td class="description last"><p>輸入資料庫種類字串，預設null，可選'mysql', 'mariadb', 'sqlite', 'postgres', 'mssql'。未給、null或''者reject'need dialect'；其餘值reject'invalid opt.dialect: must be one of 'mysql', 'mariadb', 'sqlite', 'postgres', 'mssql''</p></td>
         </tr>
 
     
@@ -414,7 +416,7 @@
                 </td>
             
 
-            <td class="description last"><p>輸入models儲存的資料夾名稱字串，預設'./models'。空值(null、''、0、false)者不建立資料夾、不寫出模型檔，只回傳結果；非字串(且非空值)者reject固定字串'invalid opt.directory: must be a string'(不回顯該值)；資料夾無法建立(如為既有檔案、父層為既有檔案、無權限)者reject fs之錯誤(訊息只帶系統呼叫與路徑，有code與path)</p></td>
+            <td class="description last"><p>輸入models儲存的資料夾名稱字串，預設'./models'。空值(null、''、0、false)者不建立資料夾、不寫出模型檔，只回傳結果；非字串(且非空值)者reject固定字串'invalid opt.directory: must be a string'、含NUL字元者reject'invalid opt.directory: must not contain a NUL character'(皆不回顯該值)；資料夾無法建立(如為既有檔案、父層為既有檔案、無權限)者reject fs之錯誤(訊息只帶系統呼叫與路徑，有code與path)</p></td>
         </tr>
 
     
@@ -454,7 +456,7 @@
                 </td>
             
 
-            <td class="description last"><p>輸入連線主機host位址字串，預設'localhost'</p></td>
+            <td class="description last"><p>輸入連線主機host位址字串，預設'localhost'。給了而非字串者reject'invalid opt.host: must be a string'</p></td>
         </tr>
 
     
@@ -494,7 +496,7 @@
                 </td>
             
 
-            <td class="description last"><p>輸入連線主機port整數，預設null</p></td>
+            <td class="description last"><p>輸入連線主機port整數，預設null。數字或數字字串(如'3306')皆可，範圍1~65535，以數字傳給sequelize；未給或null者reject'need port'；給了而不是範圍內之整數(含0、''、小數、超出範圍)者reject'invalid opt.port: must be an integer from 1 to 65535'</p></td>
         </tr>
 
     
@@ -534,7 +536,7 @@
                 </td>
             
 
-            <td class="description last"><p>輸入sqlite檔案位置字串，預設''</p></td>
+            <td class="description last"><p>輸入sqlite檔案位置字串，預設''。給了而非字串者reject'invalid opt.storage: must be a string'，含NUL字元者reject'invalid opt.storage: must not contain a NUL character'</p></td>
         </tr>
 
     
@@ -746,7 +748,7 @@
 <br class="clear">
 
 <footer>
-    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Sun Dec 13 2026 15:06:02 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
+    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Tue Dec 15 2026 11:45:17 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
 </footer>
 
 <script>prettyPrint();</script>

@@ -46,9 +46,50 @@
     <section>
         <article>
             <pre class="prettyprint source linenums"><code>
-let sequelize = require('sequelize')
 //let _ = Sequelize.Utils._;
 let _ = require('lodash')
+let SqlString = require('./sql-string')
+
+
+//寫入SQL之外來文字(表名、資料庫名、schema)一律經下列各方言之跳脫函數(rulebook R12): sqlite之PRAGMA引數為識別字, 其餘為字串字面值
+
+//SQLITE_KEYWORDS, sqlite之關鍵字(不能直接當PRAGMA引數之識別字, 須加雙引號)
+const SQLITE_KEYWORDS = ['ABORT', 'ACTION', 'ADD', 'AFTER', 'ALL', 'ALTER', 'ALWAYS', 'ANALYZE', 'AND', 'AS', 'ASC', 'ATTACH', 'AUTOINCREMENT', 'BEFORE', 'BEGIN', 'BETWEEN', 'BY', 'CASCADE', 'CASE', 'CAST', 'CHECK', 'COLLATE', 'COLUMN', 'COMMIT', 'CONFLICT', 'CONSTRAINT', 'CREATE', 'CROSS', 'CURRENT', 'CURRENT_DATE', 'CURRENT_TIME', 'CURRENT_TIMESTAMP', 'DATABASE', 'DEFAULT', 'DEFERRABLE', 'DEFERRED', 'DELETE', 'DESC', 'DETACH', 'DISTINCT', 'DO', 'DROP', 'EACH', 'ELSE', 'END', 'ESCAPE', 'EXCEPT', 'EXCLUDE', 'EXCLUSIVE', 'EXISTS', 'EXPLAIN', 'FAIL', 'FILTER', 'FIRST', 'FOLLOWING', 'FOR', 'FOREIGN', 'FROM', 'FULL', 'GENERATED', 'GLOB', 'GROUP', 'GROUPS', 'HAVING', 'IF', 'IGNORE', 'IMMEDIATE', 'IN', 'INDEX', 'INDEXED', 'INITIALLY', 'INNER', 'INSERT', 'INSTEAD', 'INTERSECT', 'INTO', 'IS', 'ISNULL', 'JOIN', 'KEY', 'LAST', 'LEFT', 'LIKE', 'LIMIT', 'MATCH', 'MATERIALIZED', 'NATURAL', 'NO', 'NOT', 'NOTHING', 'NOTNULL', 'NULL', 'NULLS', 'OF', 'OFFSET', 'ON', 'OR', 'ORDER', 'OTHERS', 'OUTER', 'OVER', 'PARTITION', 'PLAN', 'PRAGMA', 'PRECEDING', 'PRIMARY', 'QUERY', 'RAISE', 'RANGE', 'RECURSIVE', 'REFERENCES', 'REGEXP', 'REINDEX', 'RELEASE', 'RENAME', 'REPLACE', 'RESTRICT', 'RETURNING', 'RIGHT', 'ROLLBACK', 'ROW', 'ROWS', 'SAVEPOINT', 'SELECT', 'SET', 'TABLE', 'TEMP', 'TEMPORARY', 'THEN', 'TIES', 'TO', 'TRANSACTION', 'TRIGGER', 'UNBOUNDED', 'UNION', 'UNIQUE', 'UPDATE', 'USING', 'VACUUM', 'VALUES', 'VIEW', 'VIRTUAL', 'WHEN', 'WHERE', 'WINDOW', 'WITH', 'WITHOUT']
+
+
+//quoteSqlite, sqlite之識別字: 只含文字(各語言之字母、數字、組合記號)、底線與錢字號(首字不為數字與錢字號)且不為關鍵字者原樣(同修前, 如users、使用者表), 其餘以雙引號包住(內含之雙引號加倍)
+function quoteSqlite(name) {
+    let s = typeof name === 'string' ? name : String(name)
+    if (/^[\p{L}_][\p{L}\p{N}\p{M}_$]*$/u.test(s) &amp;&amp; SQLITE_KEYWORDS.indexOf(s.toUpperCase()) &lt; 0) {
+        return s
+    }
+    return '"' + s.replace(/"/g, '""') + '"'
+}
+
+
+//escMysql, mysql與mariadb之字串字面值(反斜線跳脫, 規則同sequelize)
+function escMysql(v) {
+    return SqlString.escape(typeof v === 'string' ? v : String(v), null, 'mysql')
+}
+
+
+//escPg, postgres之字串字面值: 單引號加倍; 含反斜線者改用E'...'(反斜線與單引號皆跳脫), 使standard_conforming_strings為off時亦不變
+function escPg(v) {
+    let s = typeof v === 'string' ? v : String(v)
+    if (s.indexOf('\\') >= 0) {
+        return 'E\'' + s.replace(/\\/g, '\\\\').replace(/'/g, '\'\'') + '\''
+    }
+    return '\'' + s.replace(/'/g, '\'\'') + '\''
+}
+
+
+//escMssql, mssql之字串字面值: 單引號加倍(修前以addTicks刪去名稱內之引號, 名稱因而被改); 含非ASCII字元者加N前綴(Unicode字串), 其餘同修前
+function escMssql(v) {
+    let s = typeof v === 'string' ? v : String(v)
+    // eslint-disable-next-line no-control-regex
+    return (/^[\u0000-\u007f]*$/.test(s) ? '' : 'N') + '\'' + s.replace(/'/g, '\'\'') + '\''
+}
+
 
 exports.sqlite = {
     /**
@@ -59,8 +100,9 @@ exports.sqlite = {
    * @return {String}            The generated sql query.
    */
     getForeignKeysQuery: function(tableName, schemaName) {
-        return 'PRAGMA foreign_key_list(' + tableName + ');'
+        return 'PRAGMA foreign_key_list(' + quoteSqlite(tableName) + ');'
     },
+    quoteIdent: quoteSqlite,
     /**
    * Determines if record entry from the getForeignKeysQuery
    * results is an actual primary key
@@ -96,8 +138,8 @@ exports.mysql = {
       LEFT JOIN INFORMATION_SCHEMA.COLUMNS AS C \
         ON C.TABLE_NAME = K.TABLE_NAME AND C.COLUMN_NAME = K.COLUMN_NAME \
       WHERE \
-        K.TABLE_NAME = \'' + tableName + '\' \
-        AND K.CONSTRAINT_SCHEMA = \'' + schemaName + '\';'
+        K.TABLE_NAME = ' + escMysql(tableName) + ' \
+        AND K.CONSTRAINT_SCHEMA = ' + escMysql(schemaName) + ';'
     },
     /**
    * Determines if record entry from the getForeignKeysQuery
@@ -166,7 +208,7 @@ exports.postgres = {
     LEFT JOIN pg_class c ON c.oid = o.conrelid \
     LEFT JOIN pg_class f ON f.oid = o.confrelid \
     LEFT JOIN pg_class m ON m.oid = o.conrelid \
-    WHERE o.conrelid = (SELECT oid FROM pg_class WHERE relname = \'' + tableName + '\' LIMIT 1)'
+    WHERE o.conrelid = (SELECT oid FROM pg_class WHERE relname = ' + escPg(tableName) + ' LIMIT 1)'
     },
     /**
    * Determines if record entry from the getForeignKeysQuery
@@ -218,7 +260,7 @@ exports.postgres = {
    * @return {String}
    */
     showTablesQuery: function(schema) {
-        return 'SELECT table_name FROM information_schema.tables WHERE table_schema = \'' + schema + '\' AND table_type LIKE \'%TABLE\' AND table_name != \'spatial_ref_sys\';'
+        return 'SELECT table_name FROM information_schema.tables WHERE table_schema = ' + escPg(schema) + ' AND table_type LIKE \'%TABLE\' AND table_name != \'spatial_ref_sys\';'
     }
 }
 
@@ -249,7 +291,7 @@ exports.mssql = {
     INNER JOIN sys.COLUMNS c \
       ON c.name = ccu.column_name \
       AND c.object_id = OBJECT_ID(ccu.table_name) \
-    WHERE ccu.table_name = ' + sequelize.Utils.addTicks(tableName, '\'')
+    WHERE ccu.table_name = ' + escMssql(tableName)
     },
     /**
    * Determines if record entry from the getForeignKeysQuery
@@ -297,7 +339,7 @@ exports.mssql = {
 <br class="clear">
 
 <footer>
-    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Sun Dec 13 2026 15:06:02 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
+    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Tue Dec 15 2026 11:45:17 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
 </footer>
 
 <script>prettyPrint();</script>
