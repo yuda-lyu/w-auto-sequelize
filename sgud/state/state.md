@@ -2,7 +2,7 @@
 
 本檔記載當前已開發功能之最新狀態:各功能做到哪裡、對應之規則帳本條目與測試檔、已知缺口與待辦、最近一次驗證或發布之版本.只記現況、不寫過程(過程寫入`sgud/exp/experience.md`).規則帳本(`sgud/rule/rulebook.md`)為藍圖、本檔為現況,兩者比對即知尚未做到者.過長時依功能類型拆為`state_<類型>.md`,本檔只留索引.
 
-本套件為依資料庫結構自動產生Sequelize模型檔之工具(`WAutoSequelize(opt)`),`package.json`版本1.0.62(未於本輪更動).相依宣告下限(2026-11-09起):`sequelize ^6.37.8`、`lodash ^4.18.1`、`eslint ^8.57.1`(dependencies);`mssql ^12.7.13`(devDependencies,實裝12.7.14,其相依`tedious`實裝20.3.8).
+本套件為依資料庫結構自動產生Sequelize模型檔之工具(`WAutoSequelize(opt)`),`package.json`版本1.0.117(本輪未更動版本號,發布由主控處理).相依宣告:`sequelize ^6.37.8`、`lodash ^4.18.1`、`eslint ^8.57.1`、`wsemi ^1.9.113`(dependencies);`mssql ^12.8.4`(devDependencies,只為取得其相依`tedious`).
 
 ## 功能現況
 
@@ -23,6 +23,13 @@
 | 建表清單、描述表、外鍵查詢失敗即reject(記錄後以同一錯誤結束;外鍵先於描述表,外鍵失敗即停;關閉連線;不寫任何模型檔);資料庫沒有表仍resolve空結果(autoseq,排程第188項②;判定「只記錄」非刻意設計,見規則帳本R10) | 已完成 | R10 | `api-reject`〈R10〉、`api-diaglog`、`api-diaglog-wire`〈R8c R8d R10〉、`unit-diaglog`〈R8 R10〉 |
 | README〈Diagnostic output〉〈Rejections and thrown errors〉〈Breaking changes: failures reject the promise〉〈Breaking changes〉、`WAutoSequelize` JSDoc | 已完成 | R1~R10 | 人工逐句對照實測(見報告) |
 | 相依升版(`mssql`10→12、`sequelize`6.37.1→6.37.8、`lodash`4.17.21→4.18.1、`eslint`8.37→8.57.1)後,對真實MSSQL(Docker)與sqlite所產生之模型檔與升版前逐位元組相同;診斷摘要(`errType`/`errCode`)與SQL敘述於真實連線情境不變 | 已完成(ms116,2026-11-09) | R11 | 前後對照(無入庫測試,見R11之取法);`npm test`全套95案 |
+| 資料庫內之文字(表名、欄名、外鍵之表與欄、ENUM值、未對應型別、預設值、註解、`additional`、`tableName/singular/plural`)寫入模型檔一律經單一出口`src/js-str.js`(`jsStr/jsKey/jsProp/jsVal/jsEnum/jsPlain/jsLen`)成為JS字串字面值;`__proto__`、`constructor`等名稱保有(模型與回傳之`tables`皆保留) | 已完成(as1203,2026-12-15);站點全集與判準見R12站點表 | R12 | `api-modelfile`(27案,sqlite實跑,產出以vm載入逐字比對)、`unit-modelfile`(46案,其餘方言以描述表注入;含U9變異補案)、`unit-jsstr`(16案)、`unit-wrapguard`(11案,AST守門:字串串接站點預設拒絕) |
+| 程式碼與文字以內部旗標區分(`TEXT_DEFAULTS`):函數預設值僅限`識別字(.識別字)*()`、日期關鍵字走`sequelize.literal`,其餘一律為字串;不再依字串外形(移除`/^sequelize\.[^(]+\(.*\)$/`、`_.trim(…,'"')`、`_.trimStart(…,'N')`);預設值不做SQL跳脫;`N`前綴只在mssql之`N'…'`移除;sqlite`describeTable`吃單引號之問題改讀`PRAGMA table_info`還原 | 已完成(as1203) | R12 | `api-modelfile`、`unit-modelfile`(預設值案組)、`unit-compare`(新舊對拍工具之鑑別力) |
+| 外鍵與清單查詢之表名、資料庫名、schema依方言跳脫(`src/dialects.js`之`quoteSqlite/escMysql/escPg/escMssql`) | 已完成(as1203);查詢結構本身(pg/mssql之`ccu`連結等)為第三方或既有行為,未動 | R12 | `unit-modelfile`、`api-modelfile`(sqlite外鍵案) |
+| 表名不可作為檔名(wsemi `isFileName`)者整批reject固定訊息`invalid table name: not usable as a file name (…), no model file written`,不回顯名稱、先於建資料夾檢查、`directory`為空時略過 | 已完成(as1203) | R13 | `api-modelfile`(T7)、`unit-modelfile`(U7)、`unit-diaglog`(R8站點全集) |
+| 參數以wsemi `getOptReader`讀一次、不寫回`opt`:`database/username/password/host/storage`須為字串、`dialect`限五種、`port`經`strictInt(..., { use: 'port' })`、`directory`型別與NUL;不合者reject固定訊息(只含鍵名,不回顯值);同步throw(含sequelize建構)一律改reject | 已完成(as1203) | R13 | `api-params`(16案)、`api-reject`(16案)、`api-diaglog-wire` |
+| 連線關閉(`closeQuiet`):`sequelize.close()`之同步拋出或promise拒絕不改變已確定之結果,亦不成為unhandledRejection | 已完成(as1203) | R13 | `unit-modelfile`〈U8〉(3案) |
+| 新舊輸出對拍:同一組語料(既有夾具＋各型別分支＋各方言描述表注入＋選項變體)以修前副本與現行`src`各產一份,逐位元組比對;工具之鑑別力以三種變異自檢 | 已完成(as1203);有意差異清單見規則帳本R12 | R12 | `test/tools/compareOut.mjs`、`unit-compare`(7案) |
 
 ## 已知缺口與待辦
 
@@ -37,8 +44,13 @@
 
 8. 既有觀察未修(範圍外,ms116發現):回傳值`{ tables, foreignKeys }`之物件鍵順序取決於各表非同步查詢之完成順序(`auto-sequelize.js`之`async.each`),同一資料庫連跑兩次鍵順序即不同(模型檔內容不受影響,逐位元組穩定);與主控原則2(結果與順序無關)有出入,是否排序待主控裁示(排序會改變回傳值鍵順序,屬對外行為變更,本輪不動).
 
+9. (as1203)**R12/R13之範圍外與第三方限制**(詳見規則帳本R12〈範圍外〉、〈已知限制〉①~⑨,README〈Breaking changes〉與「Not changed」):①`typescript`選項、`tables/skipTables`選項分支為不可達(`WAutoSequelize`未轉傳),其外來值串接站點(`src/ts-helper.js`28處)僅以`unit-wrapguard`釘住筆數;②sequelize之`describeTable`行為(sqlite之`__proto__`欄、生成欄、pg/mssql預設值改寫)為第三方,fail-closed或照舊;③sqlite外鍵省略目標欄之`references: "[object Object]"`、兩表僅大小寫不同於Windows同檔、表名加`.js`超過255字元(wsemi `isFileName`無長度檢查)皆為既有行為,未修;④sqlite仍要求`username`、`password`、`port`(舊行為,本輪明列不動);⑤pg/mssql/mysql之外鍵與清單查詢之**結構**(postgres只比對`relname`、mssql之`OBJECT_ID`解析、mysql於`NO_BACKSLASH_ESCAPES`模式)非本輪範圍,無真實伺服器可驗,列後續待辦(須真實伺服器).
+10. (as1203)**第8項裁示之殘餘`typeof … === 'string'`**:`src/dialects.js`(4處)、`src/js-str.js`(4處)、`src/sql-string.js`(1處,未動之既有檔)及CJS之`src/auto-sequelize.js`區域`isstr`:語意與wsemi `isstr`相同(`typeof v === 'string'`),`WAutoSequelize.mjs`已全面改用wsemi之`isestr/isstr`;CJS檔無法同步載入ESM之wsemi,故保留區域函數(見報告〈裁示8〉).
+11. (as1203)**未解之偶發**:一次通用變異基準跑(`out-close`)中`api-modelfile`之T1b(反引號表名)紅一案,同一環境重跑8次、全套與次一基準皆綠,未能重現,成因不明(疑為負載競爭);列觀察,若再現須以記錄環境再查.
+
 ## 最近一次驗證
 
+- 2026-12-15 as1203(資料庫文字一律只是字串):全套`npm test`(`quiet-run --lock`)連跑3次皆218案全綠(0 failing、0 pending);最終版測試對修前`src/`副本之紅:`api-modelfile`20/27、`unit-modelfile`36/46、`api-params`8/16、`unit-wrapguard`5/11,`unit-jsstr`(16案)因修前無`js-str.js`整檔無法載入,既有診斷測試改寫`api-diaglog-wire`1、`api-diaglog`2、`unit-diaglog`4案紅,`api-reject`16案全過;新舊輸出對拍(301檔/338檔):新增45檔、消失8個占位、17檔差異皆列於規則帳本R12之有意差異清單,修前對修前0差異,工具以三種變異自檢;通用變異300個(231殺死、49存活、20逾時),補案與縮短describe逾時後重跑54個全殺死,餘15個存活為14個等價(附可重跑證據)加1個不可達之`typescript`分支;自訂變異五組(83、守門30、NUL 4、`closeQuiet` 7)全數處置;下游w-orm-reladb鏡像之測試修前修後皆364案全綠;eslint於新檔0錯誤,`src/`既有13錯1警告與修前相同;`version`、`dist/`未動,未發布.
 - 2026-11-09 ms116(外部依賴升版):`npm install`後實裝mssql 12.7.14、tedious 20.3.8、sequelize 6.37.8、lodash 4.18.1、eslint 8.57.1(wsemi 1.9.52未動).全套`npm test` 95案全綠(升版前後皆95案);對Docker之MSSQL 2022容器與sqlite夾具前後各產生一次,模型檔與回傳值(排序鍵後)逐位元組相同(MSSQL 6表含25欄型別表、sqlite 3表);真實連線之5情境(成功、密碼錯、資料庫不存在、埠關閉、主機不存在)之`errType`/`errCode`/訊息/SQL敘述前後相同,僅`DEP0123`棄用警告(tedious 16對IP設TLS ServerName)消失;eslint 8.37.0與8.57.1對src、test、toolg、g.mjs輸出相同(13錯1警告,皆既有於未改動之src).`version`、`dist/`、`script.txt`、`src/`未動,未發布.
 
 - 2026-10-31 autoseq(排程第188項):`npm i wsemi@latest`(1.9.31→1.9.33);R9、R10修正.四檔(`unit-diaglog` 10案、`api-diaglog` 39案、`api-diaglog-wire` 29案、`api-reject` 16案)加`all.test.mjs` 1案共95案全綠(全套`npm test`,`quiet-run --lock`);最終版測試對修前`src/`副本33案敗、61案過;變異23個全殺死、0存活;`api-diaglog-wire`之語料新增3個wire案(A11、C14、U22,wsemi 1.9.33)已歸類為不適用.`package.json`之`version`未動(仍1.0.52),發布由主控處理.

@@ -7,19 +7,210 @@ let path = require('path')
 let dialects = require('./dialects')
 //let _ = Sequelize.Utils._;
 let _ = require('lodash')
-let SqlString = require('./sql-string')
 let tsHelper = require('./ts-helper')
 //let CLIEngine = require('eslint').CLIEngine
 let { ESLint } = require('eslint')
+//寫入模型檔之外來文字之單一出口(rulebook R12): 資料庫內之名稱、型別、預設值、註解、列舉值只是資料, 寫入模型檔之每一段外來文字一律經js-str之函數
+let { jsStr, jsKey, jsProp, jsVal, jsEnum, jsPlain, jsLen, isFnDefault, parseEnum } = require('./js-str')
 
 
-function AutoSequelize(database, username, password, options, logErr) {
-    if (options && options.dialect === 'sqlite' && !options.storage) {
-        options.storage = database
+//hasOwn, getOwn, setOwn, 以資料庫內之名稱(表名、欄名)為鍵存取物件之唯一方式: 一律只認自有屬性, 設定時以defineProperty建立自有屬性;
+//'__proto__'、'constructor'、'toString'等名稱不會落到原型鏈(讀取會取到Object.prototype、賦值會改原型而使該項遺失或汙染), 其結果於回傳之tables、foreignKeys與模型檔皆保有該名稱
+let hasOwn = Object.prototype.hasOwnProperty
+
+function getOwn(obj, key) {
+    return hasOwn.call(obj, key) ? obj[key] : undefined
+}
+
+function setOwn(obj, key, value) {
+    Object.defineProperty(obj, key, { value, writable: true, enumerable: true, configurable: true })
+    return value
+}
+
+
+//isstr, 原始字串判斷(CJS內無法同步載入ESM之wsemi, 與wsemi isstr同義)
+function isstr(v) {
+    return typeof v === 'string'
+}
+
+
+//closeQuiet, 關閉連線: 關閉之失敗(同步拋出或其promise被拒絕)不改變已確定之結果(成功之模型文字或先發生之錯誤), 亦不得成為未處理之拒絕而使行程終止
+function closeQuiet(sequelize) {
+    try {
+        let p = sequelize.close()
+        if (p && typeof p.then === 'function') {
+            p.then(null, function() {
+                //關閉失敗不影響結果
+            })
+        }
+    }
+    catch (e) {
+        //關閉失敗不影響結果
+    }
+}
+
+
+//FixedMsg, 本套件自身檢查之固定訊息(如表名不能作為檔名): 標記此類別者, 呼叫端原樣取其message, 不經診斷遮罩函數; 訊息不含資料庫內之任何文字
+function FixedMsg(message) {
+    this.message = message
+}
+
+
+//restoreProto, 資料庫之欄位名為'__proto__'時, sequelize以result[name]=描述 組結果物件而改了其原型(該欄不在自有屬性), 此處由原型取回並補為自有屬性, 結果為不帶原型汙染之新物件
+function restoreProto(fields) {
+    let out = {}
+    _.each(_.keys(fields), function(k) {
+        setOwn(out, k, fields[k])
+    })
+    let proto = Object.getPrototypeOf(fields)
+    if (proto !== null && proto !== Object.prototype && _.isObject(proto) && isstr(proto.type)) {
+        setOwn(out, '__proto__', proto)
+    }
+    return out
+}
+
+
+//DATE_LITERALS, 日期型別下以sequelize.literal寫出之預設值(不分大小寫)
+let DATE_LITERALS = ['current_timestamp', 'current_date', 'current_time', 'localtime', 'localtimestamp']
+
+//RE_MSSQL_N, mssql之N'...'字串字面值(單引號以''表示)
+let RE_MSSQL_N = /^N'((?:[^']|'')*)'$/
+
+//RE_SQLITE_QUOTED, sqlite之'...'字串字面值(單引號以''表示)
+let RE_SQLITE_QUOTED = /^'((?:[^']|'')*)'$/
+
+
+//TEXT_DEFAULTS, 已確知為字串(而非函數呼叫或關鍵字)之預設值所屬欄位描述物件: sqlite之describeTable只給去除引號後之文字, 無法分辨預設值'x()'(字串)與x()(函數呼叫),
+//由fixSqliteDefaults依PRAGMA table_info之原文(為'...'字串字面值者)標記; 其餘方言之描述資訊本身不含此分辨, 依形狀判斷(識別字加()為函數呼叫)
+let TEXT_DEFAULTS = new WeakSet()
+
+
+//renderDefault, 預設值之寫法: 回傳寫入模型檔之運算式文字, 回傳null者不寫出該屬性;
+//呼叫式(sequelize.fn)與日期關鍵字(sequelize.literal)由本函數依預設值之形狀決定(識別字加()、日期型別之固定關鍵字), 其餘一律為字串字面值(jsStr), 預設值之內容永遠不會成為程式碼; isText為true者(已確知為字串)一律為字串
+function renderDefault(defaultVal, typeLower, dialect, isText) {
+    if (defaultVal === null || defaultVal === undefined) {
+        return null
     }
 
-    //logErr(label, err)為診斷輸出, 由WAutoSequelize提供(經wsemi之getDiag, 本檔不直接呼叫console); 未給者不輸出
+    //bit, mysql之bit(1)與mssql之bit以1或0(寫成字串'1'、'0')表示, 同修前
+    let bitVal = null
+    if (typeLower === 'bit(1)') {
+        bitVal = defaultVal === 'b\'1\'' ? '1' : '0'
+    }
+    else if (dialect === 'mssql' && typeLower === 'bit') {
+        bitVal = defaultVal === '((1))' ? '1' : '0'
+    }
+
+    if (isstr(defaultVal)) {
+        if (!isText && isFnDefault(defaultVal)) {
+            return 'sequelize.fn(' + jsStr(defaultVal.replace(/\(\)$/, '')) + ')'
+        }
+        if (!isText && (typeLower.indexOf('date') === 0 || typeLower.indexOf('timestamp') === 0) && _.includes(DATE_LITERALS, defaultVal.toLowerCase())) {
+            return 'sequelize.literal(' + jsStr(defaultVal) + ')'
+        }
+        if (bitVal !== null) {
+            return jsStr(bitVal)
+        }
+        //mssql之N'...'僅取其內容(N為mssql之Unicode字串前綴, 非內容), 其餘原樣為字串
+        let m = dialect === 'mssql' ? RE_MSSQL_N.exec(defaultVal) : null
+        return jsStr(m !== null ? m[1].replace(/''/g, '\'') : defaultVal)
+    }
+
+    if (bitVal !== null) {
+        return bitVal
+    }
+    return jsVal(defaultVal)
+}
+
+
+//renderType, 型別字串轉為模型檔之型別運算式: 為可對應之型別者為DataTypes之固定寫法(長度只取(數字)), 無法對應者為字串字面值(jsPlain)
+function renderType(_val) {
+    let _attr = _.toString((_val || '')).toLowerCase()
+    let val = jsStr(_val, '"')
+
+    if (_attr === '') {
+        val = jsPlain(_val)
+    }
+    else if (_attr === 'boolean' || _attr === 'bit(1)' || _attr === 'bit') {
+        val = 'DataTypes.BOOLEAN'
+    }
+    else if (_attr.match(/^(smallint|mediumint|tinyint|int)/)) {
+        val = 'DataTypes.INTEGER' + jsLen(_attr)
+
+        let unsigned = _attr.match(/unsigned/i)
+        if (unsigned) val += '.UNSIGNED'
+
+        let zero = _attr.match(/zerofill/i)
+        if (zero) val += '.ZEROFILL'
+    }
+    else if (_attr.match(/^bigint/)) {
+        val = 'DataTypes.BIGINT'
+    }
+    else if (_attr.match(/^varchar/)) {
+        val = 'DataTypes.STRING' + jsLen(_attr)
+    }
+    else if (_attr.match(/^string|varying|nvarchar/)) {
+        if (_attr.match(/^nvarchar\(max\)/)) { //實際上MSSql將TEXT轉為nvarchar(MAX), 此處暴力修復
+            val = 'DataTypes.TEXT'
+        }
+        else {
+            val = 'DataTypes.STRING'
+        }
+    }
+    else if (_attr.match(/^char/)) {
+        val = 'DataTypes.CHAR' + jsLen(_attr)
+    }
+    else if (_attr.match(/^real/)) {
+        val = 'DataTypes.REAL'
+    }
+    else if (_attr.match(/text|ntext$/)) {
+        val = 'DataTypes.TEXT'
+    }
+    else if (_attr === 'date') {
+        val = 'DataTypes.DATEONLY'
+    }
+    else if (_attr.match(/^(date|timestamp)/)) {
+        val = 'DataTypes.DATE'
+    }
+    else if (_attr.match(/^(time)/)) {
+        val = 'DataTypes.TIME'
+    }
+    else if (_attr.match(/^(float|float4)/)) {
+        val = 'DataTypes.FLOAT'
+    }
+    else if (_attr.match(/^decimal/)) {
+        val = 'DataTypes.DECIMAL'
+    }
+    else if (_attr.match(/^(float8|double precision|numeric)/)) {
+        val = 'DataTypes.DOUBLE'
+    }
+    else if (_attr.match(/^uuid|uniqueidentifier/)) {
+        val = 'DataTypes.UUIDV4'
+    }
+    else if (_attr.match(/^jsonb/)) {
+        val = 'DataTypes.JSONB'
+    }
+    else if (_attr.match(/^json/)) {
+        val = 'DataTypes.JSON'
+    }
+    else if (_attr.match(/^geometry/)) {
+        val = 'DataTypes.GEOMETRY'
+    }
+    return val
+}
+
+
+//AutoSequelize(database, username, password, options, logErr, isFileName)
+//logErr(label, err)為診斷輸出, 由WAutoSequelize提供(經wsemi之getDiag, 本檔不直接呼叫console); 未給者不輸出
+//isFileName(name)為檔名判斷函數(wsemi之isFileName, 本檔為CJS無法同步載入ESM故由WAutoSequelize注入); 寫出模型檔時未給者一律拒絕(不寫任何檔)
+function AutoSequelize(database, username, password, options, logErr, isFileName) {
+    if (options && options.dialect === 'sqlite' && !options.storage) {
+        options = _.assign({}, options, { storage: database })
+    }
+
     this.logErr = typeof logErr === 'function' ? logErr : function() {}
+
+    this.isFileName = typeof isFileName === 'function' ? isFileName : null
 
     if (database instanceof Sequelize) {
         this.sequelize = database
@@ -47,13 +238,55 @@ function AutoSequelize(database, username, password, options, logErr) {
     }, options || {})
 }
 
-//build(callback): 建表清單、描述表或外鍵查詢任一步失敗時, 記錄(logErr)後以該後端錯誤呼叫callback(err)並即停(不再往下查詢); 全部成功時callback無err
-AutoSequelize.prototype.build = function(callback) {
+AutoSequelize.FixedMsg = FixedMsg
+
+//build(callback): 建表清單、描述表或外鍵查詢任一步失敗時, 記錄(logErr)後以該後端錯誤呼叫callback(err)並即停(不再往下查詢); 全部成功時callback無err; callback只呼叫一次
+AutoSequelize.prototype.build = function(cb) {
     let self = this
+
+    let finished = false
+    function callback(err) {
+        if (finished) return
+        finished = true
+        cb(err)
+    }
+
+    //fixSqliteDefaults, sqlite之describeTable以replace(/'/g, '')去除預設值內所有單引號(sequelize sqlite/query.js), 預設值之單引號因而遺失;
+    //另以PRAGMA table_info取原始之預設值: 為'...'字串字面值者還原其內容(''為單引號), 其餘(如(datetime('now')))取原文; 不經sequelize之紀錄(logging:false), 其餘方言不受影響
+    function fixSqliteDefaults(table, fields) {
+        return self.sequelize.query('PRAGMA table_info(' + dialects.sqlite.quoteIdent(table) + ');', {
+            type: self.sequelize.QueryTypes.SELECT,
+            raw: true,
+            logging: false
+        }).then(function(rows) {
+            let orig = new Map()
+            _.each(rows, function(r) {
+                orig.set(r.name, r.dflt_value)
+            })
+            _.each(_.keys(fields), function(f) {
+                let fd = getOwn(fields, f)
+                let o = orig.get(f)
+                if (!isstr(fd.defaultValue) || !isstr(o)) return
+                let m = RE_SQLITE_QUOTED.exec(o)
+                fd.defaultValue = m !== null ? m[1].replace(/''/g, '\'') : o
+                if (m !== null) {
+                    TEXT_DEFAULTS.add(fd)
+                }
+            })
+        })
+    }
 
     function mapTable(table, _callback) {
         self.queryInterface.describeTable(table, self.options.schema).then(function(fields) {
-            self.tables[table] = fields
+            fields = restoreProto(fields)
+            if (self.sequelize.options.dialect === 'sqlite') {
+                return fixSqliteDefaults(table, fields).then(function() {
+                    return fields
+                })
+            }
+            return fields
+        }).then(function(fields) {
+            setOwn(self.tables, table, fields)
             _callback()
         }, _callback)
     }
@@ -77,7 +310,17 @@ AutoSequelize.prototype.build = function(callback) {
         this.queryInterface.showAllTables().then(processTables, failTables)
     }
 
+    //processTables, 建表清單查詢成功後之處理: 同步拋錯(如清單形狀不符)亦以建表清單失敗處理, 不成為promise鏈內之未處理拒絕而使流程懸置
     function processTables(__tables) {
+        try {
+            processTablesCore(__tables)
+        }
+        catch (err) {
+            failTables(err)
+        }
+    }
+
+    function processTablesCore(__tables) {
         if (self.sequelize.options.dialect === 'mssql') {
             __tables = _.map(__tables, 'tableName')
         }
@@ -107,13 +350,20 @@ AutoSequelize.prototype.build = function(callback) {
     function mapForeignKeys(table, fn) {
         if (!self.dialect) return fn()
 
-        let sql = self.dialect.getForeignKeysQuery(table, self.sequelize.config.database)
+        let sql
+        try {
+            sql = self.dialect.getForeignKeysQuery(table, self.sequelize.config.database)
+        }
+        catch (err) {
+            return fn(err)
+        }
 
         self.sequelize.query(sql, {
             type: self.sequelize.QueryTypes.SELECT,
             raw: true
         }).then(function (res) {
             _.each(res, assignColumnDetails)
+        }).then(function () {
             fn()
         }, fn)
 
@@ -155,8 +405,11 @@ AutoSequelize.prototype.build = function(callback) {
                 ref.isSerialKey = true
             }
 
-            self.foreignKeys[table] = self.foreignKeys[table] || {}
-            self.foreignKeys[table][ref.source_column] = _.assign({}, self.foreignKeys[table][ref.source_column], ref)
+            let fks = getOwn(self.foreignKeys, table)
+            if (fks === undefined) {
+                fks = setOwn(self.foreignKeys, table, {})
+            }
+            setOwn(fks, ref.source_column, _.assign({}, getOwn(fks, ref.source_column), ref))
         }
     }
 }
@@ -174,28 +427,31 @@ AutoSequelize.prototype.run = function(callback) {
 
         //建表清單、描述表或外鍵查詢失敗(已於build記錄): 關閉連線後以該錯誤結束, 不產生也不寫出模型檔
         if (err) {
-            self.sequelize.close()
+            closeQuiet(self.sequelize)
             return callback(err)
         }
 
-        async.each(_.keys(self.tables), function(table, _callback) {
-            let fields = _.keys(self.tables[table])
-            let spaces = ''
+        let spaces = ''
+        for (let x = 0; x < self.options.indentation; ++x) {
+            spaces += (self.options.spaces === true ? ' ' : '\t')
+        }
 
-            for (let x = 0; x < self.options.indentation; ++x) {
-                spaces += (self.options.spaces === true ? ' ' : '\t')
-            }
+        //genTable, 一張表之模型檔文字: 資料庫內之名稱、型別、預設值、註解、列舉值一律經js-str之函數成為字串字面值
+        function genTable(table) {
+            let fieldsOfTable = getOwn(self.tables, table)
+            let fields = _.keys(fieldsOfTable)
+            let out = ''
 
             let tableName = self.options.camelCase ? _.camelCase(table) : table
             let tsTableDef = self.options.typescript ? 'export interface ' + tableName + 'Attribute {' : ''
 
             if (!self.options.typescript) {
-                text[table] = '/* jshint indent: ' + self.options.indentation + ' */\n\n'
-                text[table] += 'module.exports = function(sequelize, DataTypes) {\n'
-                text[table] += spaces + 'return sequelize.define(\'' + tableName + '\', {\n'
+                out = '/* jshint indent: ' + self.options.indentation + ' */\n\n'
+                out += 'module.exports = function(sequelize, DataTypes) {\n'
+                out += spaces + 'return sequelize.define(' + jsStr(tableName) + ', {\n'
             }
             else {
-                text[table] = tsHelper.model.getModelFileStart(self.options.indentation, spaces, tableName)
+                out = tsHelper.model.getModelFileStart(self.options.indentation, spaces, tableName)
             }
 
             _.each(fields, function(field, i) {
@@ -207,36 +463,51 @@ AutoSequelize.prototype.run = function(callback) {
                         return true
                     }
                 }
+
+                let fd = getOwn(fieldsOfTable, field)
+
                 // Find foreign key
-                let foreignKey = self.foreignKeys[table] && self.foreignKeys[table][field] ? self.foreignKeys[table][field] : null
+                let fksOfTable = getOwn(self.foreignKeys, table)
+                let foreignKey = fksOfTable && getOwn(fksOfTable, field) ? getOwn(fksOfTable, field) : null
 
                 if (_.isObject(foreignKey)) {
-                    self.tables[table][field].foreignKey = foreignKey
+                    fd.foreignKey = foreignKey
                 }
 
                 // column's attributes
-                let fieldAttr = _.keys(self.tables[table][field])
+                let fieldAttr = _.keys(fd)
                 let fieldName = self.options.camelCase ? _.camelCase(field) : field
-                text[table] += spaces + spaces + '\'' + fieldName + '\': {\n'
+                out += spaces + spaces + jsKey(fieldName) + ': {\n'
 
                 // Serial key for postgres...
-                let defaultVal = self.tables[table][field].defaultValue
+                let defaultVal = fd.defaultValue
 
-                // ENUMs for postgres...
-                if (self.tables[table][field].type === 'USER-DEFINED' && !!self.tables[table][field].special) {
-                    self.tables[table][field].type = 'ENUM(' + self.tables[table][field].special.map(function(f) {
-                        return quoteWrapper + f + quoteWrapper
-                    }).join(',') + ')'
+                // ENUMs: postgres(USER-DEFINED加special)與mysql(型別字串ENUM('a','b'))之列舉值皆重新組成字串字面值, enumLit為null者非列舉型別
+                let enumLit = null
+                if (fd.type === 'USER-DEFINED' && !!fd.special && _.isArray(fd.special)) {
+                    enumLit = jsEnum(fd.special, quoteWrapper)
+                    fd.type = enumLit
+                }
+                else if (isstr(fd.type) && fd.type.indexOf('ENUM') === 0) {
+                    if (fd.type === 'ENUM') {
+                        enumLit = 'ENUM'
+                    }
+                    else {
+                        let vals = parseEnum(fd.type)
+                        if (vals !== null) {
+                            enumLit = jsEnum(vals, '\'')
+                        }
+                    }
                 }
 
                 // typescript
                 let tsAllowNull = ''
                 let tsVal = ''
 
-                let isUnique = self.tables[table][field].foreignKey && self.tables[table][field].foreignKey.isUnique
+                let isUnique = fd.foreignKey && fd.foreignKey.isUnique
 
                 _.each(fieldAttr, function(attr, x) {
-                    let isSerialKey = self.tables[table][field].foreignKey && _.isFunction(self.dialect.isSerialKey) && self.dialect.isSerialKey(self.tables[table][field].foreignKey)
+                    let isSerialKey = fd.foreignKey && _.isFunction(self.dialect.isSerialKey) && self.dialect.isSerialKey(fd.foreignKey)
 
                     // We don't need the special attribute from postgresql describe table..
                     if (attr === 'special') {
@@ -245,197 +516,93 @@ AutoSequelize.prototype.run = function(callback) {
 
                     if (attr === 'foreignKey') {
                         if (isSerialKey) {
-                            text[table] += spaces + spaces + spaces + 'autoIncrement: true'
+                            out += spaces + spaces + spaces + 'autoIncrement: true'
                         }
                         else if (foreignKey.isForeignKey) {
-                            text[table] += spaces + spaces + spaces + 'references: {\n'
-                            text[table] += spaces + spaces + spaces + spaces + 'model: \'' + self.tables[table][field][attr].foreignSources.target_table + '\',\n'
-                            text[table] += spaces + spaces + spaces + spaces + 'key: \'' + self.tables[table][field][attr].foreignSources.target_column + '\'\n'
-                            text[table] += spaces + spaces + spaces + '}'
+                            out += spaces + spaces + spaces + 'references: {\n'
+                            out += spaces + spaces + spaces + spaces + 'model: ' + jsStr(fd[attr].foreignSources.target_table) + ',\n'
+                            out += spaces + spaces + spaces + spaces + 'key: ' + jsStr(fd[attr].foreignSources.target_column) + '\n'
+                            out += spaces + spaces + spaces + '}'
                         }
                         else return true
                     }
                     else if (attr === 'primaryKey') {
-                        if (self.tables[table][field][attr] === true && (!_.has(self.tables[table][field], 'foreignKey') || (_.has(self.tables[table][field], 'foreignKey') && !!self.tables[table][field].foreignKey.isPrimaryKey))) {
-                            text[table] += spaces + spaces + spaces + 'primaryKey: true'
+                        if (fd[attr] === true && (!_.has(fd, 'foreignKey') || (_.has(fd, 'foreignKey') && !!fd.foreignKey.isPrimaryKey))) {
+                            out += spaces + spaces + spaces + 'primaryKey: true'
                         }
                         else return true
                     }
                     else if (attr === 'allowNull') {
-                        text[table] += spaces + spaces + spaces + attr + ': ' + self.tables[table][field][attr]
-                        if (self.options.typescript) tsAllowNull = self.tables[table][field][attr]
+                        out += spaces + spaces + spaces + attr + ': ' + jsVal(fd[attr])
+                        if (self.options.typescript) tsAllowNull = fd[attr]
                     }
                     else if (attr === 'defaultValue') {
-                        if (self.sequelize.options.dialect === 'mssql' && defaultVal && defaultVal.toLowerCase() === '(newid())') {
+                        if (self.sequelize.options.dialect === 'mssql' && isstr(defaultVal) && defaultVal.toLowerCase() === '(newid())') {
                             defaultVal = null // disable adding "default value" attribute for UUID fields if generating for MS SQL
                         }
 
-                        let val_text = defaultVal
-
                         if (isSerialKey) return true
 
-                        //mySql Bit fix
-                        if (self.tables[table][field].type.toLowerCase() === 'bit(1)') {
-                            val_text = defaultVal === 'b\'1\'' ? 1 : 0
-                        }
-                        // mssql bit fix
-                        else if (self.sequelize.options.dialect === 'mssql' && self.tables[table][field].type.toLowerCase() === 'bit') {
-                            val_text = defaultVal === '((1))' ? 1 : 0
-                        }
+                        let val_text = renderDefault(defaultVal, _.toString(fd.type).toLowerCase(), self.sequelize.options.dialect, TEXT_DEFAULTS.has(fd))
 
-                        if (_.isString(defaultVal)) {
-                            let field_type = self.tables[table][field].type.toLowerCase()
-                            if (_.endsWith(defaultVal, '()')) {
-                                val_text = 'sequelize.fn(\'' + defaultVal.replace(/\(\)$/, '') + '\')'
-                            }
-                            else if (field_type.indexOf('date') === 0 || field_type.indexOf('timestamp') === 0) {
-                                if (_.includes(['current_timestamp', 'current_date', 'current_time', 'localtime', 'localtimestamp'], defaultVal.toLowerCase())) {
-                                    val_text = 'sequelize.literal(\'' + defaultVal + '\')'
-                                }
-                                else {
-                                    val_text = quoteWrapper + val_text + quoteWrapper
-                                }
-                            }
-                            else {
-                                val_text = quoteWrapper + val_text + quoteWrapper
-                            }
-                        }
-
-                        if (defaultVal === null || defaultVal === undefined) {
+                        if (val_text === null) {
                             return true
                         }
                         else {
-                            val_text = _.isString(val_text) && !val_text.match(/^sequelize\.[^(]+\(.*\)$/) ? SqlString.escape(_.trim(val_text, '"'), null, self.options.dialect) : val_text
-
-                            // don't prepend N for MSSQL when building models...
-                            val_text = _.trimStart(val_text, 'N')
-                            text[table] += spaces + spaces + spaces + attr + ': ' + val_text
+                            out += spaces + spaces + spaces + attr + ': ' + val_text
                         }
                     }
-                    else if (attr === 'type' && self.tables[table][field][attr].indexOf('ENUM') === 0) {
-                        text[table] += spaces + spaces + spaces + attr + ': DataTypes.' + self.tables[table][field][attr]
+                    else if (attr === 'type' && enumLit !== null) {
+                        out += spaces + spaces + spaces + attr + ': DataTypes.' + enumLit
                     }
                     else {
-                        let _val = self.tables[table][field][attr]
-                        let _attr = _.toString((_val || '')).toLowerCase()
-                        let val = quoteWrapper + _val + quoteWrapper
-
-                        if (_attr === '') { //原本具有autoIncrement或comment欄位值會被強制添加雙引號, 此處新增判斷若為原本鍵就使用原值
-                            val = _val
-                        }
-                        else if (_attr === 'boolean' || _attr === 'bit(1)' || _attr === 'bit') {
-                            val = 'DataTypes.BOOLEAN'
-                        }
-                        else if (_attr.match(/^(smallint|mediumint|tinyint|int)/)) {
-                            let length = _attr.match(/\(\d+\)/)
-                            val = 'DataTypes.INTEGER' + (!_.isNull(length) ? length : '')
-
-                            let unsigned = _attr.match(/unsigned/i)
-                            if (unsigned) val += '.UNSIGNED'
-
-                            let zero = _attr.match(/zerofill/i)
-                            if (zero) val += '.ZEROFILL'
-                        }
-                        else if (_attr.match(/^bigint/)) {
-                            val = 'DataTypes.BIGINT'
-                        }
-                        else if (_attr.match(/^varchar/)) {
-                            let length = _attr.match(/\(\d+\)/)
-                            val = 'DataTypes.STRING' + (!_.isNull(length) ? length : '')
-                        }
-                        else if (_attr.match(/^string|varying|nvarchar/)) {
-                            if (_attr.match(/^nvarchar\(max\)/)) { //實際上MSSql將TEXT轉為nvarchar(MAX), 此處暴力修復
-                                val = 'DataTypes.TEXT'
-                            }
-                            else {
-                                val = 'DataTypes.STRING'
-                            }
-                        }
-                        else if (_attr.match(/^char/)) {
-                            let length = _attr.match(/\(\d+\)/)
-                            val = 'DataTypes.CHAR' + (!_.isNull(length) ? length : '')
-                        }
-                        else if (_attr.match(/^real/)) {
-                            val = 'DataTypes.REAL'
-                        }
-                        else if (_attr.match(/text|ntext$/)) {
-                            val = 'DataTypes.TEXT'
-                        }
-                        else if (_attr === 'date') {
-                            val = 'DataTypes.DATEONLY'
-                        }
-                        else if (_attr.match(/^(date|timestamp)/)) {
-                            val = 'DataTypes.DATE'
-                        }
-                        else if (_attr.match(/^(time)/)) {
-                            val = 'DataTypes.TIME'
-                        }
-                        else if (_attr.match(/^(float|float4)/)) {
-                            val = 'DataTypes.FLOAT'
-                        }
-                        else if (_attr.match(/^decimal/)) {
-                            val = 'DataTypes.DECIMAL'
-                        }
-                        else if (_attr.match(/^(float8|double precision|numeric)/)) {
-                            val = 'DataTypes.DOUBLE'
-                        }
-                        else if (_attr.match(/^uuid|uniqueidentifier/)) {
-                            val = 'DataTypes.UUIDV4'
-                        }
-                        else if (_attr.match(/^jsonb/)) {
-                            val = 'DataTypes.JSONB'
-                        }
-                        else if (_attr.match(/^json/)) {
-                            val = 'DataTypes.JSON'
-                        }
-                        else if (_attr.match(/^geometry/)) {
-                            val = 'DataTypes.GEOMETRY'
-                        }
-                        text[table] += spaces + spaces + spaces + attr + ': ' + val
+                        //型別字串依型別對應表轉為DataTypes, 其餘屬性(comment、autoIncrement、unique等)之值不是型別, 不經型別對應表
+                        let val = attr === 'type' ? renderType(fd[attr]) : jsPlain(fd[attr])
+                        out += spaces + spaces + spaces + jsProp(attr) + ': ' + val
                         if (self.options.typescript) tsVal = val
                     }
 
-                    text[table] += ','
-                    text[table] += '\n'
+                    out += ','
+                    out += '\n'
                 })
 
                 if (isUnique) {
-                    text[table] += spaces + spaces + spaces + 'unique: true,\n'
+                    out += spaces + spaces + spaces + 'unique: true,\n'
                 }
 
                 if (self.options.camelCase) {
-                    text[table] += spaces + spaces + spaces + 'field: \'' + field + '\',\n'
+                    out += spaces + spaces + spaces + 'field: ' + jsStr(field) + ',\n'
                 }
 
                 // removes the last `,` within the attribute options
-                text[table] = text[table].trim().replace(/,+$/, '') + '\n'
+                out = out.trim().replace(/,+$/, '') + '\n'
 
-                text[table] += spaces + spaces + '}'
+                out += spaces + spaces + '}'
                 if ((i + 1) < fields.length) {
-                    text[table] += ','
+                    out += ','
                 }
-                text[table] += '\n'
+                out += '\n'
 
                 // typescript, get definition for this field
                 if (self.options.typescript) tsTableDef += tsHelper.def.getMemberDefinition(spaces, fieldName, tsVal, tsAllowNull)
             })
 
-            text[table] += spaces + '}'
+            out += spaces + '}'
 
             //conditionally add additional options to tag on to orm objects
             let hasadditional = _.isObject(self.options.additional) && _.keys(self.options.additional).length > 0
 
-            text[table] += ', {\n'
+            out += ', {\n'
 
-            text[table] += spaces + spaces + 'tableName: \'' + table + '\',\n'
+            out += spaces + spaces + 'tableName: ' + jsStr(table) + ',\n'
 
             if (hasadditional) {
                 _.each(self.options.additional, addAdditionalOption)
             }
 
-            text[table] = text[table].trim()
-            text[table] = text[table].substring(0, text[table].length - 1)
-            text[table] += '\n' + spaces + '}'
+            out = out.trim()
+            out = out.substring(0, out.length - 1)
+            out += '\n' + spaces + '}'
 
             // typescript end table in definitions file
             if (self.options.typescript) typescriptFiles[0] += tsHelper.def.getTableDefinition(tsTableDef, tableName)
@@ -443,37 +610,67 @@ AutoSequelize.prototype.run = function(callback) {
             function addAdditionalOption(value, key) {
                 if (key === 'name') {
                     // name: true - preserve table name always
-                    text[table] += spaces + spaces + 'name: {\n'
-                    text[table] += spaces + spaces + spaces + 'singular: \'' + table + '\',\n'
-                    text[table] += spaces + spaces + spaces + 'plural: \'' + table + '\'\n'
-                    text[table] += spaces + spaces + '},\n'
+                    out += spaces + spaces + 'name: {\n'
+                    out += spaces + spaces + spaces + 'singular: ' + jsStr(table) + ',\n'
+                    out += spaces + spaces + spaces + 'plural: ' + jsStr(table) + '\n'
+                    out += spaces + spaces + '},\n'
                 }
                 else {
-                    value = _.isBoolean(value) ? value : ('\'' + value + '\'')
-                    text[table] += spaces + spaces + key + ': ' + value + ',\n'
+                    value = _.isBoolean(value) ? String(value) : jsStr(value)
+                    out += spaces + spaces + jsProp(key) + ': ' + value + ',\n'
                 }
             }
 
             //resume normal output
-            text[table] += ');\n};\n'
-            _callback(null)
-        }, function() {
-            self.sequelize.close()
+            out += ');\n};\n'
+            return out
+        }
+
+        //產生各表之模型檔文字, 任一步拋錯(如外來文字無法轉為字串)皆以callback(err)結束, 不寫出模型檔
+        try {
+            _.each(_.keys(self.tables), function(table) {
+                setOwn(text, table, genTable(table))
+            })
 
             // typescript generate tables
             if (self.options.typescript) typescriptFiles[1] = tsHelper.model.generateTableModels(_.keys(text), self.options.spaces, self.options.indentation, self.options.camelCase, self.options.camelCaseForFileName)
+        }
+        catch (e) {
+            closeQuiet(self.sequelize)
+            return callback(e)
+        }
 
-            if (self.options.directory) {
-                return self.write(text, typescriptFiles, callback)
-            }
-            return callback(false, text)
-        })
+        closeQuiet(self.sequelize)
+
+        if (self.options.directory) {
+            return self.write(text, typescriptFiles, callback)
+        }
+        return callback(false, text)
     }
 }
 
+//write(attributes, typescriptFiles, callback): 寫出模型檔; 先檢查全部檔名(表名須可作為檔名), 有不可用者整批拒絕(callback一個FixedMsg, 不建資料夾、不寫任何檔)
 AutoSequelize.prototype.write = function(attributes, typescriptFiles, callback) {
     let tables = _.keys(attributes)
     let self = this
+
+    //fileNameOf, 該表之檔名(不含副檔名)
+    function fileNameOf(table) {
+        return self.options.camelCaseForFileName ? _.camelCase(table) : table
+    }
+
+    //檔名檢查, 先於建立輸出資料夾; 訊息為固定字串, 不含表名, 只以序號(於tables鍵序中之位置, 自0起)與筆數定位
+    let bad = 0
+    let first = -1
+    _.each(tables, function(table, i) {
+        if (self.isFileName === null || !self.isFileName(fileNameOf(table))) {
+            bad++
+            if (first < 0) first = i
+        }
+    })
+    if (bad > 0) {
+        return callback(new FixedMsg('invalid table name: not usable as a file name (' + bad + ' of ' + tables.length + ' tables, first at index ' + first + '), no model file written'))
+    }
 
     //建立輸出資料夾, 失敗(如directory為既有檔案、無權限)以該fs錯誤呼叫callback: 本函數在promise之then回呼鏈內執行, 同步拋出會成為unhandledRejection, 使回傳之promise永不結束
     try {
@@ -504,8 +701,8 @@ AutoSequelize.prototype.write = function(attributes, typescriptFiles, callback) 
     }
 
     function createFile(table, _callback) {
-        let fileName = self.options.camelCaseForFileName ? _.camelCase(table) : table
-        fs.writeFile(path.resolve(path.join(self.options.directory, fileName + (self.options.typescript ? '.ts' : '.js'))), attributes[table], _callback)
+        let fileName = fileNameOf(table)
+        fs.writeFile(path.resolve(path.join(self.options.directory, fileName + (self.options.typescript ? '.ts' : '.js'))), getOwn(attributes, table), _callback)
     }
 }
 

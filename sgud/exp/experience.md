@@ -2,6 +2,23 @@
 
 本檔為執行工作時特有之累積經驗,留給後續之嘗試、執行與判斷,由agent自行編列、擴充與維護.過長時抽出舊者為`experience_<年月日>.md`,並於本檔註明何時抽出.
 
+## as1203(2026-12-15):資料庫內之文字一律只是字串(R12、R13)
+
+- **「程式碼或文字」不能由字串形狀判斷**:修前以`/^sequelize\.[^(]+\(.*\)$/`、`_.trim(…,'"')`、`_.trimStart(…,'N')`判斷預設值,資料庫內合法之預設值(`'x()'`、`"dq"`、`Nancy`)因而被當成程式碼或被削掉字元.改為:只有預設值恰為識別字加`()`才是`sequelize.fn`,日期型別之固定關鍵字才是`sequelize.literal`,其餘一律字串;sqlite因`describeTable`只給去引號之文字,須另讀`PRAGMA table_info`原文,以`WeakSet`標記「已知字串」,不以字串形狀猜.
+- **sqlite之`describeTable`有兩個第三方限制**(sequelize 6.37.8):①以`result[name]=desc`累積,欄名`__proto__`會改原型,其後`for…in`拋`TypeError`,整批reject(fail-closed,本套件不修);表名含反引號者`PRAGMA TABLE_INFO(\`…\`)`失敗亦reject.②預設值內之全部單引號被`replace(/'/g,'')`刪去,故須以`PRAGMA table_info`補回.mysql、postgres、mssql之`describeTable`同樣累積,但`__proto__`欄可由`Object.getPrototypeOf(fields)`取回(`restoreProto`);結果物件、`tables`、`foreignKeys`、模型文字之累積一律用`defineProperty`(`setOwn`/`getOwn`),不用`obj[key]=`.
+- **對拍(新舊輸出須位元組相同)要求普通名稱不變**:`quoteSqlite`若一律加雙引號,`使用者表`等非ASCII名之SQL即與修前不同;改為「只含文字(`\p{L}\p{N}\p{M}`)、底線、`$`且非關鍵字者原樣」.下游測試以`/^PRAGMA foreign_key_list\(\w+\);$/`比對外鍵查詢,故普通名之SQL須維持無引號.mssql僅非ASCII才加`N`前綴(同理保持普通名不變).
+- **刻意差異須各自成一個語料案**:把含引號之預設值、型別字詞之註解等「會變」之輸入全放進同一案,該案之整個輸出即與修前不同而失去對其餘輸入之鑑別;故普通語料與`diffQuotes`、`diffDefaultsQuotes`、`diffEmptyType`分開,差異清單逐項對應案名.
+- **測試取得模型檔之可執行證據**:以`vm`載入產生之`.js`(`DataTypes`用Proxy替身、`sequelize`用替身),被測外來文字之注入內容設全域旗標`X`;「載入失敗、`X`被設、或表名不符」皆判為壞.另以正規式斷言產出文字不含原始控制字元與行終止符(U+2028/2029於ES2019之字串合法,但原始碼顯示會斷行,故仍須跳脫).對照:不經包裝時各種斷字之負向對照須「不乾淨」,不可只判載入失敗(U+2028於字串內合法).
+- **守門測試寫法**:以ESLint之`Linter`加自訂規則掃原始碼AST,對含字串字面值之`+`串接、`+=`右側、模板字串、`.concat`之每一運算元預設拒絕,放行名單以`PINS`逐檔釘住(附筆數);`join`、`replace`、`raw`、展開、`String()`等盲點以筆數釘住並以自測證明盲點仍被計數;守門本身要有「把一個包裝改回裸串接須轉紅」之變異鑑別.
+- **`mutcheck --custom`之規格**:每個變異之`from`須在檔內恰出現一次(`--dry`先驗);含反斜線之錨點用`String.raw`寫,**含`\uXXXX`之錨點不可直接寫於Write/Edit之內容**(會被解碼為字元),改以`'\\' + 'uXXXX'`拼接或選用不含該字樣之錨點;產生規格之腳本中`expect`之預設參數遇`undefined`會取預設值(想表達「不預期」須用`null`);列表式「改回裸串接」之變異,若被替換之引數值域受正規式限制(如只含`[A-Za-z0-9_$.]`之函數名、固定關鍵字、常數`'1'`/`'0'`),結果為等價變異(存活合理,另由守門測試殺).
+- **下游驗證**:`robocopy`複製整個下游專案(含`node_modules`,3.6萬檔、240MB約32秒;`/E /XJ`並排除`.git`與`docs`),複本內以PowerShell`Get-ChildItem -Recurse -Attributes ReparsePoint`確認無目錄連結;Git Bash呼叫robocopy須`MSYS2_ARG_CONV_EXCL='*'`(否則`/E`等旗標被當路徑改寫而印出用法);下游以`w-auto-sequelize/src/WAutoSequelize.mjs`(原始碼)載入,故把本倉`src`複製進複本之`node_modules/w-auto-sequelize/src`即可驗證;疊加前後相同之8個測試檔皆為364 passing、0 pending、0 failing.
+- **`Write`建立含CJK之測試與腳本後,以Grep回驗含`\u`之列**;`\u{XXXX}`(花括號形)不被解碼,可放心用於正規式與跳脫字串.
+- **路徑含NUL(外審後補)**:sqlite3驅動於NUL處截斷路徑而開啟他檔(實測),fs之錯誤訊息則回顯完整路徑;`opt.directory`、`opt.storage`含NUL者於連線與建夾之前以固定字串reject(跨套件規格〈輸入參數之檢測機制〉C12、K9).新增`pm.reject(`站點前須先Grep釘住站點全集之測試(`unit-diaglog` R8),本輪漏做,首次全套才紅.
+- **外審逐條歸因**:把審查者之重現腳本同時對修前副本與現行`src/`各跑一次,才分得出「本輪造成」與「修前即有或第三方」:13條中只有2條與本輪改動相關(`close()`拒絕成為未處理拒絕、sqlite預設值含反斜線之刻意差異漏列),其餘為第三方(sequelize `describeTable`)、修前之查詢結構、型別對應表或本套件未開放之選項(`camelCase`未由`WAutoSequelize`轉傳),已列入README末段與規則帳本R12已知限制⑨.
+- **「不得有未處理之拒絕」之測試**:mocha不把案內之`unhandledRejection`判為失敗,須自行`process.on`收集並於斷言前讓出事件迴圈兩輪;並以「移除防護」之變異驗其鑑別力(`closeQuiet`七個變異皆殺死).防護被重拋(同步拋錯逃出回呼)之失敗形狀為`callback`永不被呼叫而懸置,故該組案另設較短之`this.timeout`,使變異現形為失敗而非等滿全域180秒.
+- **「批次拒絕」序號之測試不依賴非同步完成順序**:`tables`之鍵序隨各表描述完成順序而變,故以直接呼叫`write()`、鍵序確定之單元案(`unit-modelfile` U7)驗「第一個無效者」之序號,不用多表之API案.
+- **工具使用**:Bash不得`cd`(主控守門);要在別處起行程,以Node腳本之`spawnSync(…, { cwd })`或`quiet-run --cwd`.對修前副本跑最終版測試之法:建`./tmp/<案>/red/`放修前之`src/`與現行`test/`,以repo根之`node_modules/mocha`逐檔跑(`cwd`設為該夾,`node_modules`由上層解析,不建目錄連結).
+
 ## ms116(2026-11-09):相依升版(mssql 10→12、sequelize、lodash、eslint)
 
 - **「升mssql」實為升tedious**:sequelize 6之mssql方言`_loadDialectModule("tedious")`,從不載入`mssql`;本倉devDependencies之`mssql`只是把`tedious`帶進`node_modules`(執行期實測載入`node_modules/mssql/`0檔、`tedious/`112檔).故相容性查證對象是「sequelize mssql方言 × tedious 20」:`npm pack sequelize@舊版`解到`./tmp`,`diff -rq`舊新之`lib/dialects/mssql`(此次6.37.1→6.37.8為0差異).

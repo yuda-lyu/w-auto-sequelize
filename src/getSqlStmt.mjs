@@ -1,3 +1,6 @@
+import isstr from 'wsemi/src/isstr.mjs'
+
+
 //SQL紀錄之敘述種類(診斷輸出之safe摘要): 只取白名單內之首字, 不含表名與值; 遮罩與診斷出口皆由wsemi之getDiag提供(見WAutoSequelize.mjs)
 
 
@@ -7,7 +10,7 @@ const STMTS = ['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'CREATE', 'DROP', 'ALTER'
 
 function getSqlStmt(sql) {
     //SQL紀錄的敘述種類(白名單首字, 去除sequelize加上之Executing (連線代號): 前綴), 不含表名與值; 其餘為OTHER
-    if (typeof sql !== 'string') {
+    if (!isstr(sql)) {
         return 'OTHER'
     }
     let m = sql.replace(/^\s*Executing \([^)]*\):\s*/, '').match(/^\s*([A-Za-z]+)/)

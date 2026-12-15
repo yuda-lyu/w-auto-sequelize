@@ -93,13 +93,13 @@ describe('R8 站點全集(R-DIAG-01)', function() {
 
     it('R10 失敗以同一錯誤結束: generateText遇err即關閉連線並callback(err)(不產生模型檔); write之建立輸出資料夾於try內, 失敗以該fs錯誤callback(不同步拋出)', function() {
         let code = codeOf('auto-sequelize.js')
-        assert.ok(/function generateText\(err\) \{\s*let quoteWrapper = '"'\s*if \(err\) \{\s*self\.sequelize\.close\(\)\s*return callback\(err\)\s*\}/.test(code))
+        assert.ok(/function generateText\(err\) \{\s*let quoteWrapper = '"'\s*if \(err\) \{\s*closeQuiet\(self\.sequelize\)\s*return callback\(err\)\s*\}/.test(code))
         assert.ok(/try \{\s*fs\.mkdirSync\(path\.resolve\(self\.options\.directory\), \{ recursive: true \}\)\s*\}\s*catch \(err\) \{\s*return callback\(err\)\s*\}/.test(code))
         //fs.mkdirSync全檔恰一處(於上述try內)
         assert.strictEqual(linesOf('auto-sequelize.js', /\bmkdirSync\(/).length, 1)
     })
 
-    it('R8 pm.reject站點: 固定詞彙(need xxx、invalid opt.directory)不經遮罩, 其餘(後端/fs之外來值)一律經diag.err', function() {
+    it('R8 pm.reject站點: 固定詞彙(need xxx、invalid opt…、getOptReader之固定訊息、表名不可作為檔名)不經遮罩, 其餘(後端/fs/驅動之外來值)一律經diag.err', function() {
         let ls = linesOf('WAutoSequelize.mjs', /\bpm\.reject\(/)
         assert.deepStrictEqual(ls, [
             'pm.reject(\'need database\')',
@@ -107,21 +107,28 @@ describe('R8 站點全集(R-DIAG-01)', function() {
             'pm.reject(\'need password\')',
             'pm.reject(\'need dialect\')',
             'pm.reject(\'need port\')',
+            'pm.reject(\'invalid opt.storage: must not contain a NUL character\')',
             'pm.reject(\'invalid opt.directory: must be a string\')',
-            'pm.reject(diag.err(err))',
+            'pm.reject(\'invalid opt.directory: must be a string\')',
+            'pm.reject(\'invalid opt.directory: must not contain a NUL character\')',
+            'pm.reject(err.message)', //getOptReader拋出之固定訊息(invalid opt: must be a readable object、invalid opt.<鍵>: must be …, 不含傳入之值)
+            'pm.reject(diag.err(err))', //建構AutoSequelize時sequelize同步拋出(缺少資料庫驅動等)
+            'pm.reject(err instanceof AutoSequelize.FixedMsg ? err.message : diag.err(err))', //run之失敗: FixedMsg為本套件固定訊息, 其餘為後端/fs之外來值
+            'pm.reject(diag.err(err))', //run同步拋出
         ])
     })
 
-    it('R8 throw站點: 只有建構AutoSequelize之catch內throw diag.err(err)', function() {
-        assert.deepStrictEqual(linesOf('WAutoSequelize.mjs', /\bthrow\b/), ['throw diag.err(err)'])
+    it('R8 throw站點: WAutoSequelize.mjs無throw(任何失敗皆為reject, 含建構sequelize同步拋出之缺少驅動), 建構AutoSequelize之catch內為pm.reject(diag.err(err))', function() {
+        assert.deepStrictEqual(linesOf('WAutoSequelize.mjs', /\bthrow\b/), [])
         let code = codeOf('WAutoSequelize.mjs')
-        assert.ok(/try\s*\{\s*auto = new AutoSequelize\([^)]*\)\s*\}\s*catch \(err\) \{\s*throw diag\.err\(err\)\s*\}/.test(code))
+        assert.ok(/try\s*\{\s*auto = new AutoSequelize\(.*\)\s*\}\s*catch \(err\) \{\s*pm\.reject\(diag\.err\(err\)\)\s*return pm\s*\}/.test(code))
     })
 
-    it('R8 sql-string.js之throw站點(訊息含值)不可達: escape只在auto-sequelize.js以_.isString守門後呼叫, format與formatNamedParameters無呼叫點', function() {
-        let ls = linesOf('auto-sequelize.js', /\bSqlString\./)
+    it('R8 sql-string.js之throw站點(訊息含值)不可達: escape只在dialects.js之escMysql以字串守門後呼叫, auto-sequelize.js無SqlString, format與formatNamedParameters無呼叫點', function() {
+        assert.deepStrictEqual(linesOf('auto-sequelize.js', /\bSqlString\b/), [])
+        let ls = linesOf('dialects.js', /\bSqlString\./)
         assert.strictEqual(ls.length, 1, ls.join('\n'))
-        assert.ok(/_\.isString\(val_text\)[^?]*\? SqlString\.escape\(/.test(ls[0]), ls[0])
+        assert.ok(/SqlString\.escape\(typeof v === 'string' \? v : String\(v\), null, 'mysql'\)/.test(ls[0]), ls[0])
         let fns = fs.readdirSync(dirSrc).filter((n) => /\.(mjs|js)$/.test(n))
         for (let n of fns) {
             assert.ok(!/\bSqlString\.(format|formatNamedParameters)\b/.test(codeOf(n)), n)

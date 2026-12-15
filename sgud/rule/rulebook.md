@@ -17,6 +17,8 @@
 | R9 | 輸出資料夾(`opt.directory`)建立失敗即reject、型別錯誤於連線前以固定字串reject;不懸置、無unhandledRejection | `test/api-reject.test.mjs`(R9)、`unit-diaglog`(R10) |
 | R10 | 建表清單、描述表、外鍵查詢失敗即reject(記錄後以同一錯誤結束、關閉連線、不寫模型檔) | `test/api-reject.test.mjs`(R10)、`api-diaglog`(R2 R3 R4 R5 R10)、`api-diaglog-wire`(R8c R8d R10)、`unit-diaglog`(R8 R10) |
 | R11 | 相依(`sequelize`、`mssql`/`tedious`、`lodash`、`eslint`)升版後,同一資料庫結構所產生之模型檔須逐位元組不變(前後對照) | 前後對照(未入庫,取法見R11);`npm test`全套 |
+| R12 | 資料庫內之文字一律只是字串:寫入模型檔經單一出口`src/js-str.js`轉字串字面值;程式碼與文字以旗標區分;寫入SQL之名稱依方言跳脫;`__proto__`等名稱保有 | `test/api-modelfile.test.mjs`、`unit-modelfile`、`unit-jsstr`、`unit-wrapguard`(守門)、`unit-compare`(對拍) |
+| R13 | 參數與檔名:`opt`以`getOptReader`讀一次不寫回、型別與範圍檢查以固定字串reject、表名不可作為檔名者整批reject、同步throw改reject | `test/api-params.test.mjs`、`api-modelfile`(T7) |
 
 ## R1 診斷輸出單一出口
 
@@ -74,7 +76,7 @@ Grep pattern: new Sequelize path: src   (只應出現在 src/auto-sequelize.js �
 
 ## R8 診斷輸出與遮罩(依dspec〈診斷輸出與遮罩〉、wsemi R-DIAG-01)
 
-依據:主控`C:\opensrcOper\dspec\診斷輸出與遮罩.md`(原則D1~D5、裁定Q1~Q3與P1~P9)、wsemi `sgud/rule/rulebook_diag.md` R-DIAG-01(共用模組之行為).本套件之規則:
+依據:主控跨套件規格〈診斷輸出與遮罩〉(原則D1~D5、裁定Q1~Q3與P1~P9)、wsemi `sgud/rule/rulebook_diag.md` R-DIAG-01(共用模組之行為).本套件之規則:
 
 1. **外來值經`diag.err`**(D3、設計§6.5):後端/驅動/fs回呼拋出或reject之值,於catch站點包`diag.err(v)`;**套件自身以固定詞彙組成之reject不包**(固定字串挖空可反推短密碼).含憑證者為保型副本、無憑證者為原物件(身分不變);只遮憑證,不遮單獨帳號與儲存路徑(Q3).
 2. **逐筆`err`於建立時`diag.mask`**:本套件之回傳值無逐筆`err`(僅`{ tables, foreignKeys }`),不適用;`'error'`事件無.
@@ -141,9 +143,66 @@ Grep pattern: new Sequelize path: src   (只應出現在 src/auto-sequelize.js �
 
 **已知(ms116實測)**:lodash 4.17.21→4.18.1變動之模組為`unset`/`omit`(原型污染修補)、`template`、`random`、`fromPairs`、`compact`、`orderBy`(多為文件或語法),本套件皆未用;sequelize 6.37.1→6.37.8之`lib/dialects/mssql/`逐位元組相同,變動在`abstract/query-generator.js`(JSON cast白名單、mysql數值轉字串)、`sql-string.js`(oracle日期函數驗證)、`oracle/query-generator.js`、`postgres/query-interface.js`(外鍵查詢加schema),本套件之外鍵查詢使用自身`dialects.js`而非queryInterface之`getForeignKeyReferencesQuery`;tedious 16→20之預設值(`encrypt:true`、`trustServerCertificate:false`〔sequelize覆寫為`true`〕、TDS 7_4、連線逾時15秒、埠1433、`useUTC:true`)相同,破壞性變更為Node最低版本(17:去Node 16/19;18:內建型別宣告;19:Node>=18.17、`AbortSignal`處理重構;20:Node>=22),mssql 11:Node>=18與tedious更新、12:設定物件不再被複製、12.7:支援tedious 20.
 
+## R12 資料庫內之文字只是字串(2026-12-15,as1203)
+
+**規則**:
+1. **單一出口**:寫入模型檔之每一段外來文字(表名、欄名含camelCase、外鍵目標表與欄、列舉值、無法對應之型別字串、註解、預設值、`additional`之鍵與值、`tableName`、`singular`、`plural`)一律經`src/js-str.js`之函數(`jsStr`、`jsKey`、`jsProp`、`jsVal`、`jsEnum`、`jsPlain`、`jsLen`)轉為JS字串字面值,其內容永遠不會成為程式碼.跳脫:反斜線、所用之引號、控制字元(含換行、NUL)、U+2028、U+2029、雙向控制字元、單獨之代理字元;**不因名稱含引號而拒收**.`String(v)`轉換失敗(無原型之物件、`toString`拋錯)者拋`TypeError`,由`generateText`之try轉為reject,不寫任何檔.
+2. **程式碼與文字以旗標區分,不以字串形狀**:`sequelize.fn('<名>')`僅當預設值恰為識別字(可含點)加`()`(`isFnDefault`)且未被標為已知字串;日期型別(`date…`、`timestamp…`)之固定關鍵字(`DATE_LITERALS`)為`sequelize.literal('…')`;其餘一律字串.sqlite之`describeTable`只給去引號之文字,無法分辨`'x()'`與`x()`,故`fixSqliteDefaults`依`PRAGMA table_info`原文,為`'…'`字串字面值者還原其內容(`''`為單引號)並以`TEXT_DEFAULTS`(WeakSet)標為已知字串.mssql僅`N'…'`去N.已移除:`/^sequelize\.[^(]+\(.*\)$/`之形狀判斷、`_.trim(…,'"')`、`_.trimStart(…,'N')`、預設值經SQL跳脫.bit預設值為字串`'1'`、`'0'`(同修前).`comment`等非型別屬性不經型別對應表(`jsPlain`:空值原樣、`''`為`""`、其餘雙引號字串).
+3. **`__proto__`、`constructor`**等表名與欄名於模型檔(計算鍵`['__proto__']`)與回傳之`tables`、`foreignKeys`皆保有(`setOwn`/`getOwn`以`defineProperty`、`restoreProto`由原型取回mysql/postgres/mssql之`__proto__`欄).
+4. **寫入SQL之外來文字**(外鍵查詢與表清單查詢之表名、資料庫名、schema)依方言跳脫(`src/dialects.js`):sqlite識別字`quoteSqlite`(只含文字、數字、組合記號、底線、`$`且首字非數字且非關鍵字者原樣,故普通名與非ASCII名之SQL同修前;其餘雙引號包住、內部雙引號加倍)、mysql與mariadb`escMysql`(反斜線跳脫)、postgres`escPg`(單引號加倍;含反斜線改`E'…'`)、mssql`escMssql`(單引號加倍,修前`addTicks`會刪去名稱內之引號;非ASCII加`N`前綴).名稱含空白、連字號、點、引號與保留字(`order`)者查詢須成功.
+5. **普通名稱之輸出與修前位元組相同**,以對拍工具證明(見〈對拍〉),刻意差異逐項列於報告與README〈Breaking changes〉.
+
+**站點全集**(`Grep pattern: jsStr\(|jsKey\(|jsProp\(|jsVal\(|jsEnum\(|jsPlain\(|jsLen\( path: src`可重跑;行號為2026-12-15之值):
+
+| 站點(`src/auto-sequelize.js`) | 外來值來源 | 處理 | 測試 |
+|---|---|---|---|
+| :106 `sequelize.fn(…)`之名 | 預設值(資料庫) | `jsStr`;僅`isFnDefault`且非已知字串 | `unit-modelfile`U3、`api-modelfile`T5 |
+| :109 `sequelize.literal(…)` | 預設值 | `jsStr`;僅日期型別之固定關鍵字 | 同上 |
+| :112 bit預設值 | 套件常數`'1'`、`'0'` | `jsStr`(等價) | `unit-modelfile`U3 |
+| :116 字串預設值 | 預設值 | `jsStr`;mssql先去`N'…'`之N | 同上 |
+| :122、:536 非字串預設值、`allowNull` | 描述物件 | `jsVal` | `unit-modelfile`U3 |
+| :129、:132 無法對應或空之型別字串 | 型別(資料庫) | `jsStr(…,'"')`、`jsPlain` | `unit-modelfile`U4、`api-modelfile`T4 |
+| :138、:150、:161 長度括號 | 型別 | `jsLen`:只取`(數字)` | 同上 |
+| :451 `sequelize.define(…)`之名 | 表名 | `jsStr` | `api-modelfile`T1、`unit-modelfile`U5 |
+| :480 欄名 | 欄名 | `jsKey`(`__proto__`為計算鍵) | `api-modelfile`T2、`unit-modelfile`U5 |
+| :488、:498 列舉值 | postgres `special`、mysql型別字串 | `jsEnum`、`parseEnum` | `unit-modelfile`U1 |
+| :523、:524 `references.model`、`key` | 外鍵目標表與欄 | `jsStr` | `api-modelfile`T3、`unit-modelfile`U5 |
+| :560、:561 其他屬性之鍵與值(comment等) | 描述物件 | `jsProp`、`jsPlain` | `unit-modelfile`U2 |
+| :574 `field` | 原欄名(camelCase時) | `jsStr` | `api-modelfile`T2 |
+| :597 `tableName`、:614、:615 `singular`、`plural` | 表名 | `jsStr` | `api-modelfile`T1(含`additional.name`) |
+| :619、:620 `additional`之值與鍵 | 使用端選項(本套件未開放) | `jsStr`、`jsProp` | `api-modelfile`T6 |
+| :257 `PRAGMA table_info(…)` | 表名 | `quoteIdent` | `unit-modelfile`U6、`api-modelfile`T1 |
+| `src/dialects.js`:56 sqlite外鍵查詢、:94、:95 mysql、:164 postgres外鍵、:216 postgres表清單、:247 mssql | 表名、資料庫名、schema | `quoteSqlite`、`escMysql`、`escPg`、`escMssql` | `unit-modelfile`U6(五方言逐字比對SQL)、`api-modelfile`T3(sqlite實跑) |
+
+範圍外(列為不可達,不改):`typescript`選項分支(`tableName`之`tsHelper.model.getModelFileStart`、`tsHelper.def.getMemberDefinition`、`getTableDefinition`;`WAutoSequelize`未轉傳該選項)、`tables`/`skipTables`選項分支(未轉傳);`src/ts-helper.js`含28處外來值串接,以`unit-wrapguard`之`knownTotal`釘住.
+
+**守門**:`test/unit-wrapguard.test.mjs`以ESLint `Linter`加自訂規則掃`src/auto-sequelize.js`、`src/dialects.js`、`src/ts-helper.js`:含字串字面值之`+`串接、`+=`右側、模板字串、`.concat`之每一運算元,預設拒絕(須為包裝函數之呼叫、審查過之非外來值〔`allow`:縮排、屬性名常數、已包裝之運算式文字、筆數〕或範圍外〔`known`〕);`join`、`concat`、`replace`、`raw`、展開、`String()`等掃描盲點以筆數釘住(`counts`).新增或移動站點須同步更新該檔之`PINS`並逐項審查;自測含盲點與CRLF之樣本、`eval`/`vm`/`child_process`之禁用、變異鑑別(把任一包裝改回裸串接,守門須轉紅).指令:`npx mocha --no-parallel test/unit-wrapguard.test.mjs --timeout 180000`.
+
+**對拍**:`test/tools/compareOut.mjs`(`node test/tools/compareOut.mjs --old <修前根> --new <現行根> --out <輸出夾>`;修前根須含`src/`及其`node_modules`解析)對語料(既有夾具、全部型別分支、預設值矩陣、四方言注入、11種選項變體)產出之整個輸出樹取雜湊逐檔比對,`unit-compare`證明該工具會抓到「多一檔」「少一檔」「改一個數字」及其他變異.輸出須相同或差異全為已列之刻意差異.
+
+**測試與修前紅**:`api-modelfile`27案、`unit-modelfile`46案、`unit-jsstr`16案、`unit-wrapguard`11案、`unit-compare`7案、`api-params`16案(全套218案);最終版測試對修前`src/`副本之紅(逐檔以修前src為根跑,逾時60秒):`api-modelfile`20/27、`unit-modelfile`36/46、`api-params`8/16、`unit-wrapguard`5/11紅,`unit-jsstr`(16案)因修前無`js-str.js`整檔無法載入;既有測試之改寫:`api-diaglog-wire`1/29、`api-diaglog`2/39、`unit-diaglog`4/10紅(同步throw改reject、reject站點全集、`closeQuiet`),`api-reject`16案全過(行為不變).
+
+**已知限制(第三方,fail-closed)**:①sqlite之`describeTable`以`result[name]=desc`組結果(sequelize 6.37.8),欄名為`__proto__`者改了原型,其後`for…in`拋`TypeError`,整批reject;表名含反引號者`PRAGMA TABLE_INFO(\`…\`)`失敗,亦reject.②mysql、postgres、mssql之`describeTable`同樣累積,`__proto__`欄由`restoreProto`取回(以注入式測試驗證,無真實連線).③sqlite空型別寫為`type: ""`(sequelize `define`可能拒收).④預設值為`x()`之文字,於非sqlite方言無法與函數呼叫分辨(描述資訊不含此分辨),依形狀視為函數.⑤mssql `describeTable`對Unicode預設值之處理為第三方行為.⑥pg之ENUM型別字串於回傳之`tables`中為引號跳脫後之形式.⑦sqlite新增一次`PRAGMA table_info`查詢(不計入`logging`紀錄).⑧兩表僅大小寫不同於Windows檔案系統同檔、`camelCaseForFileName`使兩名映成同檔:範圍外,可行作法為寫檔前以最終檔名(不分大小寫)去重並整批reject,本輪未做.⑨(外審,皆修前即有、範圍外,README〈Breaking changes〉已載)postgres、mssql之預設值於sequelize之`describeTable`即被改寫(去引號與型別轉換),文字預設值形如`task()`者寫為`sequelize.fn('task')`;sqlite之`table_info`不含生成欄(模型缺該欄),表名含`PRAGMA INDEX_LIST`等字樣者sequelize誤判結果形狀;sqlite外鍵省略目標欄(`REFERENCES parent`)之`references`為`"[object Object]"`(與修前逐位元組相同);postgres外鍵查詢只比對`relname`(跨schema同名表可能配錯)、mssql外鍵查詢以`OBJECT_ID(ccu.table_name)`解析(名稱含`.`者被當多段名稱)、mysql跳脫於`NO_BACKSLASH_ESCAPES`模式下含單引號之名稱失效;表名加`.js`超過檔案系統上限(Windows 255字元)者`isFileName`(wsemi,無長度檢查)放行而寫檔時fs錯誤reject(其餘表之檔已寫出);`camelCase`選項於`WAutoSequelize`未轉傳(僅直接用`AutoSequelize`類別者可能遇欄名撞名).
+
+## R13 參數與檔名(2026-12-15,as1203)
+
+**規則**:
+1. `WAutoSequelize(opt)`以wsemi之`getOptReader('WAutoSequelize', opt)`一次讀取各鍵(每鍵恰讀一次、含存取器,只讀自有屬性、不讀原型鏈、不寫回`opt`);`opt`不可讀(陣列、函數、類別實例、已撤銷之Proxy、`Object.create(…)`)者reject固定字串`invalid opt: must be a readable object`;`null`、`undefined`視為`{}`(`need database`).讀取拋錯之存取器reject`invalid opt.<鍵>: must be a readable value`類固定字串.
+2. `database`、`username`、`password`、`host`、`storage`給了而非字串者reject`invalid opt.<鍵>: must be a string`(不回顯值);未給、null、`''`之前三者維持`need <鍵>`.`dialect`限`mysql`、`mariadb`、`sqlite`、`postgres`、`mssql`,其餘reject並列出可選值;未給或`''`為`need dialect`.`port`以`rd.strictInt('port', null, { use: 'port' }, …)`:數字或數字字串(如`'3306'`,以數字傳給sequelize)、1~65535,未給或null為`need port`,給了而不合(含0、`''`、小數、超界)為`invalid opt.port: must be an integer from 1 to 65535`.`directory`見R9;`directory`、`storage`含NUL字元者reject固定字串`invalid opt.<鍵>: must not contain a NUL character`(不回顯路徑;依跨套件規格〈輸入參數之檢測機制〉C12:無效路徑含NUL;修前NUL之`directory`由fs錯誤回顯完整路徑、`storage`由sqlite驅動於NUL處截斷路徑而開啟他檔).
+3. **所有失敗皆reject**:`new Sequelize`同步拋出(缺資料庫驅動等)改為`pm.reject(diag.err(err))`(原為同步throw).固定訊息(`AutoSequelize.FixedMsg`)不經遮罩.
+4. **檔名**:寫出模型檔時,以wsemi之`isFileName`檢查實際檔名(`camelCaseForFileName`時為轉換後之名),任一不可用者整批reject固定字串`invalid table name: not usable as a file name (m of n tables, first at index i), no model file written`(不回顯表名,只以筆數與序號定位),先於建立輸出資料夾,不寫任何檔;`directory`為空值時不檢查;未注入`isFileName`者一律拒絕(fail-closed).`isFileName`由`WAutoSequelize`以建構子第6參數注入(`auto-sequelize.js`為CJS,無法同步載入ESM).
+
+5. **連線關閉之失敗不改變結果**:`sequelize.close()`一律經`closeQuiet`(同步拋出與promise拒絕皆吞下):成功路徑仍回傳模型文字、失敗路徑之錯誤仍為先發生者,且不成為`unhandledRejection`(Node預設會使行程終止).`src/auto-sequelize.js`內`close()`呼叫恰一處(`closeQuiet`內),三個結束路徑(描述或外鍵失敗、產生模型文字拋錯、成功)皆經它.
+
+**盤點指令**:`Grep pattern: rd\.(strict|strictInt|strictEnum|read|status)\( path: src/WAutoSequelize.mjs`(各鍵恰一處);`Grep pattern: pm\.reject\( path: src/WAutoSequelize.mjs`;`Grep pattern: \.close\(|closeQuiet\( path: src/auto-sequelize.js`.
+
+**測試**:`test/api-params.test.mjs`〈P0~P8〉、`api-modelfile`〈T7〉(檔名)、`unit-modelfile`〈U7〉(`write`之檔名檢查:序號為第一個無效者、先於建夾)、〈U8〉(`closeQuiet`三種關閉失敗形狀×三條路徑)、`api-diaglog-wire`〈R8〉(同步throw改reject)、`unit-diaglog`〈R8〉(reject站點全集、`closeQuiet`形態).
+
+**變異驗證(as1203)**:自訂變異(`mutcheck --custom`)五組與一般變異一輪,數字與處置見下節〈變異驗證〉末段.
+
 ## 改動範圍 → 測試
 
-本套件無瀏覽器e2e.改`src/WAutoSequelize.mjs`、`src/auto-sequelize.js`、`src/getSqlStmt.mjs`任一者,跑`unit-diaglog`、`api-diaglog`、`api-diaglog-wire`與`api-reject`四檔(皆為sqlite,另`api-diaglog-wire`含一案連`127.0.0.1:1`被拒之mssql真實驅動錯誤,無docker、不動使用者容器);改`src/dialects.js`、`sql-string.js`、`ts-helper.js`(模型文字產生)另須比對`golden-contract.json`(R7).升版wsemi後三檔須重跑(`_diagCases`語料隨wsemi更新).升版`sequelize`、`mssql`(`tedious`)、`lodash`、`eslint`須另做R11之前後對照(升版前先取基準).全套:`npm test`.
+本套件無瀏覽器e2e.改`src/WAutoSequelize.mjs`、`src/auto-sequelize.js`、`src/getSqlStmt.mjs`任一者,跑`unit-diaglog`、`api-diaglog`、`api-diaglog-wire`與`api-reject`四檔(皆為sqlite,另`api-diaglog-wire`含一案連`127.0.0.1:1`被拒之mssql真實驅動錯誤,無docker、不動使用者容器),以及R12、R13之`api-modelfile`、`unit-modelfile`、`unit-jsstr`、`api-params`、`unit-wrapguard`、`unit-compare`;改寫入模型檔之任何外來文字站點須同步更新`unit-wrapguard`之`PINS`;改`src/dialects.js`、`sql-string.js`、`ts-helper.js`(模型文字產生)另須比對`golden-contract.json`(R7).升版wsemi後三檔須重跑(`_diagCases`語料隨wsemi更新).升版`sequelize`、`mssql`(`tedious`)、`lodash`、`eslint`須另做R11之前後對照(升版前先取基準).全套:`npm test`.
 
 ## 測試依賴
 
@@ -152,3 +211,5 @@ Grep pattern: new Sequelize path: src   (只應出現在 src/auto-sequelize.js �
 ## 變異驗證
 
 2026-10-28(autoseq-run01)對R1~R7共59個變異:58個殺死,1個等價存活;腳本與結果存於主控任務資料夾`agent-out/autoseq-run01-evidence/`.2026-10-29(mig-autoseq)對遷移後之`src/`共36個變異(reject/throw站點漏包或誤包固定詞彙、codes/nested/types/safeKeys/secrets/paths宣告缺漏、level錯置、logging恆開恆關、getDiag不讀opt、safe含錯誤訊息或sql、外鍵與建表站點、getSqlStmt白名單):35殺死(其中33個被`api-`行為測試殺死、1個被`unit-getSqlStmt`殺死、1個等價變異`M26`〔`diag.mask`取代`diag.err`,行為相同〕僅被原始碼盤點殺死),1個存活(`M19`非sqlite方言亦遮路徑,為多遮之fail-closed方向,不構成缺陷).結果見主控任務資料夾`agent-out/mig-autoseq-evidence/`之`mutation-result.json`與報告;腳本`mutate.mjs`為一次性(存於證據夾),重跑方式為對`src/`逐一套用變異後跑三個測試檔,離開碼非0即殺死.2026-10-31(autoseq)對R9、R10共23個變異(型別檢核移除/縮小/擴大/回顯值、reject不經`diag.err`、三個失敗站點不記錄/不呼叫callback/吞錯、外鍵失敗不即停、`generateText`不處理err、失敗不return、不關閉連線、建立輸出夾無try/吞錯/不return/重新拋出、postgres schema與一般清單站點不記錄、外鍵錯誤被丟棄):23殺死、0存活(首跑W4、W5因字串在註解中重複出現而NOAPPLY,以更精確之上下文重跑後殺死);變異對`./tmp/autoseq/mut`之副本套用,不動repo`src/`;腳本與結果存於主控任務資料夾`agent-out/autoseq-evidence/`.
+
+2026-12-15(as1203)對R12、R13之改動:①自訂變異A組83個(裁示1之各站點逐站改回未跳脫串接、裁示2之形狀判斷還原、裁示4序號取最後者、裁示5讀兩次等):72殺死、11存活;存活者中S15(`sequelize.fn`之名)、S16(`sequelize.literal`之字)為等價(其內容受`isFnDefault`之識別字形狀與`DATE_LITERALS`固定關鍵字限制,字元皆不需跳脫,跳脫前後逐字相同),S18(bit之常數`'1'`、`'0'`)為等價,其餘8個(S11、S19、S21、S23、S24、R2d、F06、P09)補案後重跑8/8殺死;②守門組30個(`unit-wrapguard`之站點與盲點)30/30殺死;③NUL檢查組(storage、directory之NUL檢查移除、訊息改回顯)4/4殺死;④`closeQuiet`組7個(吞拒絕處理器移除、同步拋錯重拋、三個結束路徑改回直接呼叫、不呼叫`close`、不處理回傳之promise):首輪6殺死、1個(重拋同步拋錯)因測試懸置而逾時,縮短時限後7/7殺死;⑤一般變異(`mutcheck`預設運算子,抽樣300/945):231殺死、49存活、20逾時;逾時者皆為「promise永不結束」類(reject站點被刪、`callback`不被呼叫),因測試檔之describe時限(60~180秒)長於工具之單一變異時限而記逾時,故`api-params`、`unit-modelfile`、`api-modelfile`之describe時限縮為20秒(各案皆為毫秒至數百毫秒);補案15個(非字串之bit預設值與空型別、查詢之同步拋錯、同欄多列合併、主鍵與外鍵並存、無原型之描述結果、`DEFAULT NULL`、`tables`之屬性描述、無效檔名序號之首位、sqlite識別字之關鍵字首尾與非字串、反斜線與NUL在首位、代理字元範圍之首尾、`parseEnum`之跳脫與未閉合、host預設)後重跑54個(全部逾時者與非等價之存活者)54/54殺死;其餘15個存活者14個為等價(M003 `getStoragePaths`之空路徑守門:哨兵於218案全程0次;M056、M059 `closeQuiet`:15種關閉回傳形狀與原版逐項相同,負對照不同;M109 `PRAGMA table_info`之`raw: true`:`type: SELECT`無model時加不加列相同;M220~M222、M230、M236、M237、M273、M274、M278、M279 `js-str.js`之冗餘守門與位數:窮舉41萬字串×2種引號與13.7萬`ENUM(…)`字串與原版逐筆相同,對照變異有差異),1個(M137)為`typescript`選項分支(`WAutoSequelize`未轉傳,公開介面不可達).證據腳本與輸出存於該輪報告之附件資料夾,不入本庫.已知限制:工具逾時之計算隨機器負載而變,掛起型變異宜以較短之測試時限判殺.

@@ -247,36 +247,39 @@ describe('api-diaglog-wire', function() {
             assert.strictEqual(s, 'plain failure')
         })
 
-        it('R8a 同步拋出(建構sequelize失敗)為外來值: 含憑證者拋遮罩副本, 無憑證者拋原物件', function() {
+        it('R8a 建構sequelize失敗(同步拋出)為外來值, 以reject結束(as1203起不同步拋出): 含憑證者reject遮罩副本, 無憑證者reject原物件', async function() {
             let restore = patch(Sequelize.prototype, 'getQueryInterface', () => {
                 throw mkSecretErr()
             })
+            let p = null
             try {
-                assert.throws(() => was(getOpt()), (e) => {
-                    assert.ok(e instanceof Error && e.code === 'ELOGIN')
-                    assert.ok(!e.message.includes(PW) && e.message.includes('mssql://***'), e.message)
-                    return true
-                })
+                p = was(getOpt())
             }
             finally {
                 restore()
             }
+            await assert.rejects(p, (e) => {
+                assert.ok(e instanceof Error && e.code === 'ELOGIN')
+                assert.ok(!e.message.includes(PW) && e.message.includes('mssql://***'), e.message)
+                return true
+            })
 
             let plain = new Error('Please install pg package manually')
             let restore2 = patch(Sequelize.prototype, 'getQueryInterface', () => {
                 throw plain
             })
-            let thrown = null
+            let p2 = null
             try {
-                was(getOpt())
-            }
-            catch (e) {
-                thrown = e
+                p2 = was(getOpt())
             }
             finally {
                 restore2()
             }
-            assert.strictEqual(thrown, plain)
+            let rejected = null
+            await p2.then(() => {}, (e) => {
+                rejected = e
+            })
+            assert.strictEqual(rejected, plain)
         })
 
         it('R8a 回傳值無逐筆err欄位(resolve值僅tables與foreignKeys)', async function() {

@@ -16,7 +16,7 @@ import { mkDb, capture, settle, PW, USER, mkSecretErr, withShowAllTablesFail, wi
 //  R3 opt.logging為true時每條sql交給診斷輸出, 預設只輸出敘述種類; opt.logDetail為true時console輸出(label, 遮罩後細節)(sql全文以console.log、錯誤副本以console.error), 帳號與密碼仍遮罩
 //  R4 opt.funLog(label, safe, detail)取代console; 型別錯誤之選項忽略並用預設
 //  R5 診斷輸出不得影響resolve/reject內容與時機
-//  R7 回傳契約不變: 成功時之resolve值、模型檔內容、固定詞彙reject訊息、缺驅動之同步拋錯(建表清單、描述表與外鍵查詢失敗自R10起reject, 見api-reject)
+//  R7 回傳契約不變: 成功時之resolve值、模型檔內容、固定詞彙reject訊息(建表清單、描述表與外鍵查詢失敗自R10起reject, 見api-reject; 缺驅動之同步拋錯自as1203起亦為reject)
 
 
 let golden = JSON.parse(fs.readFileSync(new URL('./tools/golden-contract.json', import.meta.url), 'utf8'))
@@ -193,7 +193,7 @@ describe('api-diaglog', function() {
             assert.strictEqual(err, 'need database')
         })
 
-        it('R7 缺少資料庫驅動時仍同步拋出Error(建構sequelize時), 不改為reject, 且無console輸出', async function() {
+        it('R7 缺少資料庫驅動時(建構sequelize時同步拋出)以reject結束, 不同步拋出(as1203起), 且無console輸出', async function() {
             let miss = [['mysql', 'mysql2'], ['postgres', 'pg'], ['mariadb', 'mariadb']].find(([d, m]) => {
                 try {
                     require.resolve(m)
@@ -216,7 +216,7 @@ describe('api-diaglog', function() {
                     throw e
                 }
             })
-            assert.strictEqual(threw, true)
+            assert.strictEqual(threw, false)
             assert.strictEqual(isErr, true)
             assert.ok(err instanceof Error)
             assert.ok(err.message.includes(miss[1]), err.message)
@@ -678,16 +678,16 @@ describe('api-diaglog', function() {
 
     describe('R6 數字密碼', function() {
 
-        it('R6 密碼為數字型別: 錯誤文字中的同值字串與屬性值於detail中亦遮罩', async function() {
-            let { calls, lines } = await withShowAllTablesFail(() => capture(() => was(getOpt({ password: 98765432, logDetail: true }))), () => {
+        it('R6 密碼為數字型別(as1203起): 於參數檢查以固定字串reject, 不回顯該值, 不連線、無console輸出(修前會連線並遮罩錯誤文字中之同值字串)', async function() {
+            let { err, isErr, calls, lines } = await withShowAllTablesFail(() => capture(() => was(getOpt({ password: 98765432, logDetail: true }))), () => {
                 let e = new Error('pw is 98765432 here')
                 e.code = 'ELOGIN'
                 e.pw = 98765432
                 return e
             })
-            assert.strictEqual(calls.length, 1)
-            assert.strictEqual(calls[0].args[1].message, 'pw is *** here')
-            assert.strictEqual(calls[0].args[1].pw, '***')
+            assert.strictEqual(isErr, true)
+            assert.strictEqual(err, 'invalid opt.password: must be a string')
+            assert.strictEqual(calls.length, 0)
             assert.ok(!lines.join('\n').includes('98765432'))
         })
 
