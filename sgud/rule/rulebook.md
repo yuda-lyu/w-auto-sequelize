@@ -82,7 +82,7 @@ Grep pattern: new Sequelize path: src   (只應出現在 src/auto-sequelize.js �
 2. **逐筆`err`於建立時`diag.mask`**:本套件之回傳值無逐筆`err`(僅`{ tables, foreignKeys }`),不適用;`'error'`事件無.
 3. **宣告**(`WAutoSequelize.mjs`):`secrets`(帳號、密碼、sqlite路徑)、`codes: ['sqlite', 'mysql', 'mssql', 'sqlstate']`、`nested: ['original', 'parent']`、`types`(12個Sequelize…Error之`name`)、`safeKeys: ['stmt']`;label只用固定識別字.設計表(§4.1)僅列`codes: ['sqlite','mysql','sqlstate']`與`nested`,本套件支援mssql方言(`ELOGIN`等為既有摘要、既有測試)故加`mssql`,並因wsemi以`name`判類別名而宣告`types`(否則`errType`由`ConnectionError`退為`Error`).
 4. **`bare`/`method`/`isErr`換為`level`**:`logSql`用預設(`log`,stdout)、`logErr`用`'error'`(stderr),逐站由`api-diaglog`驗串流.
-5. **共用語料接線**:`api-diaglog-wire`以`wsemi/src/_diagCases.mjs`之wire案(20案)驅動:適用16案(T01 T07 K01 K09 V02 E01 E07 P01 S07 C01 R01 R04 R07 R11 R12 O01)經本套件真實站點,不適用4案(R02 O15 A01 A07,原因見該檔);語料新增wire案時分類斷言失敗而須歸類.
+5. **共用語料接線**:`api-diaglog-wire`以`wsemi/src/_diagCases.mjs`之wire案(wsemi 1.9.116時24案)驅動:適用17案(T01 T07 K01 K09 V02 E01 E07 P01 S07 C01 R01 R04 R07 R11 R12 R28 O01)經本套件真實站點,不適用7案(R02 O15 A01 A07 A11 C14 U22,原因見該檔);R28(錯誤持有共用之連線資源:agent、socket、http2 Session、undici分派器,reject副本內為`[Object]`,不含憑證亦為副本)經寫檔與建表清單兩路reject斷言語料期望;語料新增wire案時分類斷言失敗而須歸類.
 
 **站點 × 處置表**(盤點指令:`Grep pm\.reject|\bthrow\b|logErr|\bdiag\(|\bconsole\b path: src`;2026-10-29盤點):
 
@@ -90,7 +90,7 @@ Grep pattern: new Sequelize path: src   (只應出現在 src/auto-sequelize.js �
 |---|---|---|---|---|
 | 1~5 | `WAutoSequelize.mjs` `pm.reject('need database'/'need username'/'need password'/'need dialect'/'need port')` | 本套件固定詞彙 | 不包`diag.err` | `api-diaglog-wire` R07;`api-diaglog` R7;`unit-diaglog` R8(原始碼盤點) |
 | 5b | `WAutoSequelize.mjs` `pm.reject('invalid opt.directory: must be a string')`(`directory`為真值且非字串,連線前) | 本套件固定詞彙(不回顯值) | 不包`diag.err` | `api-reject` R9(8種非字串值)、`api-diaglog-wire` R8b(密碼為`invalid`時仍原字串);`unit-diaglog` R8 |
-| 6 | `WAutoSequelize.mjs` `pm.reject(diag.err(err))`(`auto.run`之callback) | 建表清單、描述表、外鍵查詢(R10)、建立輸出資料夾(R9)與寫出模型檔之後端/fs錯誤(外來值;路徑中表名可含密碼) | `diag.err` | `api-diaglog-wire` R8a(EISDIR真實錯誤、含憑證副本、無憑證原物件)、R8c R01 R04 R11 R12(寫檔與建表清單兩路);`api-reject` R9 R10 |
+| 6 | `WAutoSequelize.mjs` `pm.reject(diag.err(err))`(`auto.run`之callback) | 建表清單、描述表、外鍵查詢(R10)、建立輸出資料夾(R9)與寫出模型檔之後端/fs錯誤(外來值;路徑中表名可含密碼) | `diag.err` | `api-diaglog-wire` R8a(EISDIR真實錯誤、含憑證副本、無憑證原物件)、R8c R01 R04 R28 R11 R12(寫檔與建表清單兩路);`api-reject` R9 R10 |
 | 7 | `WAutoSequelize.mjs` `throw diag.err(err)`(建構`AutoSequelize`之catch) | sequelize同步拋出(缺少驅動等,外來值) | `diag.err` | `api-diaglog-wire` R8a同步拋出;`api-diaglog` R7(缺少驅動) |
 | 8 | `WAutoSequelize.mjs` `logSql`→`diag('sql', { stmt }, () => sql)` | sql紀錄 | 診斷輸出;level預設log;safe僅`stmt`;細節由`getDiag`以detail清單遮罩 | `api-diaglog` R3 R4 R6 |
 | 9 | `auto-sequelize.js` `logErr('foreign keys catch', err)`→`diag(label, diag.brief(err), () => err, 'error')` | 外鍵查詢失敗(外來值) | 診斷輸出;level error;其後`callback(err)`即停(R10,不再描述表),由站6reject | `api-diaglog` R2 R3 R4 R5 R10;`api-diaglog-wire` R8c(經語料);`api-reject` R10 |

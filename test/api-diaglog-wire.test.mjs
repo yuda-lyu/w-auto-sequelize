@@ -38,7 +38,7 @@ function getOpt(ex = {}) {
 
 
 //適用本套件之語料wire案(外來值經tables catch站點之detail與safe、經寫檔失敗之reject)與不適用者及其原因; 語料新增wire案時須於此分類
-const APPLICABLE = ['T01', 'T07', 'K01', 'K09', 'V02', 'E01', 'E07', 'P01', 'S07', 'C01', 'R01', 'R04', 'R07', 'R11', 'R12', 'O01']
+const APPLICABLE = ['T01', 'T07', 'K01', 'K09', 'V02', 'E01', 'E07', 'P01', 'S07', 'C01', 'R01', 'R04', 'R07', 'R11', 'R12', 'R28', 'O01']
 const NOT_APPLICABLE = {
     R02: '需urls來源(畸形連線字串片段); 本套件之帳密以選項分別給予, 無連線字串來源',
     O15: 'safe之鍵只有本套件固定組成之stmt/errType/errCode, 無呼叫端可控之鍵可注入; 以source盤點鎖定(unit-diaglog)',
@@ -151,13 +151,14 @@ describe('api-diaglog-wire', function() {
             assert.strictEqual(verify({ expect: { noSecret: c.expect.noSecret } }, calls, ctx), null)
         })
 
-        for (let id of ['R01', 'R04']) {
+        //R28(wsemi 1.9.116): 錯誤持有共用之連線資源(agent、socket、http2之Session、undici分派器), reject副本內該等為[Object]; 驅動未見把連線物件掛在錯誤上, 此案驗的是接線(使用端或後端之任意錯誤皆經diag.err)
+        for (let id of ['R01', 'R04', 'R28']) {
             let c = byId(id)
             it(`R8c ${id} ${c.fn}: ${c.label} (外來值經寫檔失敗之reject)`, async function() {
                 let ctx = newCtx()
                 let value = c.make(ctx)
                 let err = await runReject(ctx, value)
-                //R01之判定為[原值, 結果]同一物件; R04為結果字串
+                //R01之判定為[原值, 結果]同一物件; R04為結果字串; R28為結果副本(語料check)
                 let out = id === 'R01' ? [value, err] : err
                 assert.strictEqual(verify(c, out, ctx), null)
             })
