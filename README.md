@@ -207,6 +207,8 @@ Every failure rejects the promise; none is only logged. The promise never stays 
 | `opt.directory` cannot be created (it is an existing file, a parent of it is a file, no permission) | the error of the file system: `code` (`EEXIST`, `ENOTDIR`, `EACCES`, …) and `path` are kept, the message holds the system call and the path only |
 | a model file cannot be written | the error of the file system |
 
+The promise settles (resolves or rejects) only **after the connection it opened has been closed**, so right afterwards a sqlite database file is no longer held by this package and can be deleted, moved or replaced (on Windows a file that is held open cannot). A sqlite file that cannot be opened at all holds nothing, so that rejection does not wait. (In 1.0.123 and earlier the promise could settle while the file was still held, and deleting it right away could fail with `EBUSY` or `EPERM` on Windows.)
+
 The fixed strings are built by this package and are never altered. A value that comes from outside — the errors above, or the exception sequelize throws synchronously while the instance is created (for example a missing driver package; it is rejected, not thrown) — passes `diag.err` of wsemi before it is rejected: when it holds no credential it is the **same object**, otherwise it is a copy of the same class with the credentials replaced by `***` (the message, the stack and the own properties, for example the `path` of a model file whose name contains the password). The returned value of the promise has no per-item `err` field (`{ tables, foreignKeys }` only).
 
 An empty `opt.directory` (`null`, `''`, `0`, `false`) means "do not create a directory and do not write model files": only the result is returned.

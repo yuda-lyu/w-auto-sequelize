@@ -34,19 +34,22 @@ function isstr(v) {
 }
 
 
-//closeQuiet, 關閉連線: 關閉之失敗(同步拋出或其promise被拒絕)不改變已確定之結果(成功之模型文字或先發生之錯誤), 亦不得成為未處理之拒絕而使行程終止
-function closeQuiet(sequelize) {
+//closeQuiet, 關閉連線, 回傳於關閉結束後才完成且永不拒絕之promise: 呼叫端等它完成才callback, 使callback時sqlite之資料庫檔已不被本套件持有;
+//關閉之失敗(同步拋出或其promise被拒絕)不改變已確定之結果(成功之模型文字或先發生之錯誤), 亦不得成為未處理之拒絕而使行程終止.
+//err為本次執行之失敗(若有): sqlite開檔失敗(Sequelize.ConnectionError)者沒有已開啟之檔案, 而sqlite3對開檔失敗之連線呼叫close()永不回呼(其promise永不完成), 故不等待
+function closeQuiet(sequelize, err) {
+    let closed
     try {
-        let p = sequelize.close()
-        if (p && typeof p.then === 'function') {
-            p.then(null, function() {
-                //關閉失敗不影響結果
-            })
-        }
+        closed = Promise.resolve(sequelize.close()).then(_.noop, _.noop)
     }
     catch (e) {
         //關閉失敗不影響結果
+        closed = Promise.resolve()
     }
+    if (sequelize.options.dialect === 'sqlite' && err instanceof Sequelize.ConnectionError) {
+        return Promise.resolve()
+    }
+    return closed
 }
 
 
@@ -427,8 +430,9 @@ AutoSequelize.prototype.run = function(callback) {
 
         //建表清單、描述表或外鍵查詢失敗(已於build記錄): 關閉連線後以該錯誤結束, 不產生也不寫出模型檔
         if (err) {
-            closeQuiet(self.sequelize)
-            return callback(err)
+            return closeQuiet(self.sequelize, err).then(function() {
+                callback(err)
+            })
         }
 
         let spaces = ''
@@ -636,16 +640,20 @@ AutoSequelize.prototype.run = function(callback) {
             if (self.options.typescript) typescriptFiles[1] = tsHelper.model.generateTableModels(_.keys(text), self.options.spaces, self.options.indentation, self.options.camelCase, self.options.camelCaseForFileName)
         }
         catch (e) {
-            closeQuiet(self.sequelize)
-            return callback(e)
+            return closeQuiet(self.sequelize).then(function() {
+                callback(e)
+            })
         }
 
-        closeQuiet(self.sequelize)
-
-        if (self.options.directory) {
-            return self.write(text, typescriptFiles, callback)
-        }
-        return callback(false, text)
+        //寫檔與回傳皆於連線關閉之後: 模型文字已在記憶體, 寫檔不用連線, 先後不影響寫出之內容; 先關閉則callback(含寫檔各分支)之時資料庫檔一律已不被持有
+        return closeQuiet(self.sequelize).then(function() {
+            if (self.options.directory) {
+                return self.write(text, typescriptFiles, callback)
+            }
+            //回呼之第一引數以false表示無錯誤(既有介面)
+            // eslint-disable-next-line n/no-callback-literal
+            return callback(false, text)
+        })
     }
 }
 
@@ -681,6 +689,7 @@ AutoSequelize.prototype.write = function(attributes, typescriptFiles, callback) 
         return callback(err)
     }
 
+    // eslint-disable-next-line multiline-ternary
     async.each(tables, createFile, !self.options.eslint ? callback : function() {
         // let engine = new CLIEngine({ fix: true })
         // let report = engine.executeOnFiles([self.options.directory])

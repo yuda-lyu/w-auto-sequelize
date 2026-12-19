@@ -93,7 +93,7 @@ describe('R8 站點全集(R-DIAG-01)', function() {
 
     it('R10 失敗以同一錯誤結束: generateText遇err即關閉連線並callback(err)(不產生模型檔); write之建立輸出資料夾於try內, 失敗以該fs錯誤callback(不同步拋出)', function() {
         let code = codeOf('auto-sequelize.js')
-        assert.ok(/function generateText\(err\) \{\s*let quoteWrapper = '"'\s*if \(err\) \{\s*closeQuiet\(self\.sequelize\)\s*return callback\(err\)\s*\}/.test(code))
+        assert.ok(/function generateText\(err\) \{\s*let quoteWrapper = '"'\s*if \(err\) \{\s*return closeQuiet\(self\.sequelize, err\)\.then\(function\(\) \{\s*callback\(err\)\s*\}\)\s*\}/.test(code))
         assert.ok(/try \{\s*fs\.mkdirSync\(path\.resolve\(self\.options\.directory\), \{ recursive: true \}\)\s*\}\s*catch \(err\) \{\s*return callback\(err\)\s*\}/.test(code))
         //fs.mkdirSync全檔恰一處(於上述try內)
         assert.strictEqual(linesOf('auto-sequelize.js', /\bmkdirSync\(/).length, 1)

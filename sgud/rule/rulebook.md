@@ -19,6 +19,7 @@
 | R11 | 相依(`sequelize`、`mssql`/`tedious`、`lodash`、`eslint`)升版後,同一資料庫結構所產生之模型檔須逐位元組不變(前後對照) | 前後對照(未入庫,取法見R11);`npm test`全套 |
 | R12 | 資料庫內之文字一律只是字串:寫入模型檔經單一出口`src/js-str.js`轉字串字面值;程式碼與文字以旗標區分;寫入SQL之名稱依方言跳脫;`__proto__`等名稱保有 | `test/api-modelfile.test.mjs`、`unit-modelfile`、`unit-jsstr`(第1238項起為wsemi接線與寫法釘住)、`unit-wrapguard`(守門,含G3:`js-str.js`之wsemi匯入與薄包裝)、`api-dist`(第1238項新增:以`gDistRollup.mjs`之設定建出dist後實跑)、`unit-compare`(對拍) |
 | R13 | 參數與檔名:`opt`以`getOptReader`讀一次不寫回、型別與範圍檢查以固定字串reject、表名不可作為檔名者整批reject、同步throw改reject | `test/api-params.test.mjs`、`api-modelfile`(T7) |
+| R14 | `run`之callback(promise之了結)於連線關閉完成後才呼叫;sqlite開檔失敗者不等(其`close()`永不完成) | `test/api-close.test.mjs`、`unit-modelfile`(U8)、`unit-diaglog`(R10) |
 
 ## R1 診斷輸出單一出口
 
@@ -198,7 +199,7 @@ Grep pattern: new Sequelize path: src   (只應出現在 src/auto-sequelize.js �
 3. **所有失敗皆reject**:`new Sequelize`同步拋出(缺資料庫驅動等)改為`pm.reject(diag.err(err))`(原為同步throw).固定訊息(`AutoSequelize.FixedMsg`)不經遮罩.
 4. **檔名**:寫出模型檔時,以wsemi之`isFileName`檢查實際檔名(`camelCaseForFileName`時為轉換後之名),任一不可用者整批reject固定字串`invalid table name: not usable as a file name (m of n tables, first at index i), no model file written`(不回顯表名,只以筆數與序號定位),先於建立輸出資料夾,不寫任何檔;`directory`為空值時不檢查;未注入`isFileName`者一律拒絕(fail-closed).`isFileName`由`WAutoSequelize`以建構子第6參數注入(`auto-sequelize.js`為CJS,無法同步載入ESM).
 
-5. **連線關閉之失敗不改變結果**:`sequelize.close()`一律經`closeQuiet`(同步拋出與promise拒絕皆吞下):成功路徑仍回傳模型文字、失敗路徑之錯誤仍為先發生者,且不成為`unhandledRejection`(Node預設會使行程終止).`src/auto-sequelize.js`內`close()`呼叫恰一處(`closeQuiet`內),三個結束路徑(描述或外鍵失敗、產生模型文字拋錯、成功)皆經它.
+5. **連線關閉之失敗不改變結果**:`sequelize.close()`一律經`closeQuiet`(同步拋出與promise拒絕皆吞下):成功路徑仍回傳模型文字、失敗路徑之錯誤仍為先發生者,且不成為`unhandledRejection`(Node預設會使行程終止).`src/auto-sequelize.js`內`close()`呼叫恰一處(`closeQuiet`內),三個結束路徑(描述或外鍵失敗、產生模型文字拋錯、成功)皆經它並等其結束才呼叫callback(R14).
 
 **盤點指令**:`Grep pattern: rd\.(strict|strictInt|strictEnum|read|status)\( path: src/WAutoSequelize.mjs`(各鍵恰一處);`Grep pattern: pm\.reject\( path: src/WAutoSequelize.mjs`;`Grep pattern: \.close\(|closeQuiet\( path: src/auto-sequelize.js`.
 
@@ -206,9 +207,25 @@ Grep pattern: new Sequelize path: src   (只應出現在 src/auto-sequelize.js �
 
 **變異驗證(as1203)**:自訂變異(`mutcheck --custom`)五組與一般變異一輪,數字與處置見下節〈變異驗證〉末段.
 
+## R14 callback於連線關閉完成後才呼叫(2026-12-19,as1379)
+
+**規則**:
+1. `AutoSequelize.run`之callback(公開介面`WAutoSequelize`之promise了結)一律在`sequelize.close()`結束(完成或失敗)之後才呼叫;適用全部結束分支:建表清單/描述表/外鍵查詢失敗、產生模型文字拋錯、只回傳結果、寫出模型檔(含表名檢查之`FixedMsg`、建立資料夾失敗).callback表示工作結束,此時資料庫檔已不被本套件持有(Windows上持有中之檔無法刪除或改名).
+2. **順序為先關閉、後寫檔**:模型文字已在記憶體,寫檔不用連線,先後不影響寫出之內容;先關閉使`write()`之各分支(其callback有同步者,如沒有表、表名不合、建夾失敗)一律在關閉之後,不必逐一包裝.
+3. `closeQuiet`回傳永不拒絕之promise;回傳之文字、錯誤物件與訊息、`tables`、`foreignKeys`、寫出之檔案與檔名不變,callback恰一次.
+4. **唯一不等待之情形**:方言為sqlite且本次失敗為`Sequelize.ConnectionError`(開檔失敗).此時沒有已開啟之檔案;而sqlite3(6.0.1)對開檔失敗之`Database`呼叫`close()`,工作排入佇列而無人處理,回呼永不被呼叫(`Database::Schedule`於未開啟時一律排入佇列,`Work_AfterOpen`失敗時不`Process()`),`sequelize.close()`之promise永不完成——等待即懸置(違反R9、R10).非sqlite方言之連線錯誤照常等(池內其他連線可能仍開啟).
+
+**已知限制**:`close()`於上列以外之情形若永不完成,callback亦不呼叫(不設逾時上限).已查之來源只有sqlite開檔失敗;sequelize-pool 7.1.0之`drain`以輪詢等池內物件歸還,進行中之查詢結束即完成.
+
+**盤點指令**:`Grep pattern: \.close\(|closeQuiet\( path: src/auto-sequelize.js`(`close()`恰1處在`closeQuiet`內;`closeQuiet`呼叫3處,皆`return closeQuiet(…).then(…)`);`Grep pattern: callback\( path: src/auto-sequelize.js`(`run`內之呼叫皆在`closeQuiet(…).then`之內).
+
+**測試**:`test/api-close.test.mjs`14案——C1:真實sqlite檔,`close()`被呼叫時以libuv執行緒池工作(`pbkdf2`,數目=`UV_THREADPOOL_SIZE`或4)佔滿各執行緒,使sqlite之關閉排在其後,callback內同步`unlinkSync`資料庫檔須成功且連線`open`為`false`(不以sleep);C2:可控之`close()`,斷言callback晚於其了結(含拒絕、寫檔分支、非sqlite之連線錯誤)與sqlite開檔失敗不等待;C3:真實驅動之開檔失敗(storage為資料夾)不懸置.另`unit-modelfile`〈U8〉(關閉失敗之三種形狀)、`unit-diaglog`〈R10〉(失敗分支之原始碼形態).修前紅(最終版測試對修前`src/`):`api-close`14案中10案紅;改前即綠4案為兩個寫檔案(寫出模型檔、typescript型別定義檔:寫檔工作本排在關閉工作之後,該分支之紅由C2寫檔案提供)與開檔失敗之2案(守衛,防止誤改為無條件等待).**變異**(mutcheck,`src/auto-sequelize.js`改動行34個):32殺死、M030(`write()`之`typescriptFiles`引數)補typescript寫檔案後轉殺、M002(`then`之onFulfilled)等價(取用者皆不讀值).
+
+**變更紀錄**:2026-12-19(as1379):callback時機由「呼叫`close()`後立即」改為「`close()`結束後」(sqlite開檔失敗除外);修前於Windows上callback內刪除資料庫檔可能`EBUSY`/`EPERM`(推定即`api-modelfile`T1b偶發紅之成因:下一輪重建同一`a.sqlite`時前一輪之連線尚未關閉;機制經`api-close`實測,T1b本身未重現).
+
 ## 改動範圍 → 測試
 
-本套件無瀏覽器e2e.改`src/WAutoSequelize.mjs`、`src/auto-sequelize.js`、`src/getSqlStmt.mjs`任一者,跑`unit-diaglog`、`api-diaglog`、`api-diaglog-wire`與`api-reject`四檔(皆為sqlite,另`api-diaglog-wire`含一案連`127.0.0.1:1`被拒之mssql真實驅動錯誤,無docker、不動使用者容器),以及R12、R13之`api-modelfile`、`unit-modelfile`、`unit-jsstr`、`api-params`、`unit-wrapguard`、`unit-compare`;改寫入模型檔之任何外來文字站點須同步更新`unit-wrapguard`之`PINS`;改`src/dialects.js`、`sql-string.js`、`ts-helper.js`(模型文字產生)另須比對`golden-contract.json`(R7).升版wsemi後三檔須重跑(`_diagCases`語料隨wsemi更新).升版`sequelize`、`mssql`(`tedious`)、`lodash`、`eslint`須另做R11之前後對照(升版前先取基準).全套:`npm test`.
+本套件無瀏覽器e2e.改`src/WAutoSequelize.mjs`、`src/auto-sequelize.js`、`src/getSqlStmt.mjs`任一者,跑`unit-diaglog`、`api-diaglog`、`api-diaglog-wire`與`api-reject`四檔(皆為sqlite,另`api-diaglog-wire`含一案連`127.0.0.1:1`被拒之mssql真實驅動錯誤,無docker、不動使用者容器),以及R12、R13之`api-modelfile`、`unit-modelfile`、`unit-jsstr`、`api-params`、`unit-wrapguard`、`unit-compare`與R14之`api-close`;改寫入模型檔之任何外來文字站點須同步更新`unit-wrapguard`之`PINS`;改`src/dialects.js`、`sql-string.js`、`ts-helper.js`(模型文字產生)另須比對`golden-contract.json`(R7).升版wsemi後三檔須重跑(`_diagCases`語料隨wsemi更新).升版`sequelize`、`mssql`(`tedious`)、`lodash`、`eslint`須另做R11之前後對照(升版前先取基準).全套:`npm test`.
 
 ## 測試依賴
 

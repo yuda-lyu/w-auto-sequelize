@@ -2,6 +2,13 @@
 
 本檔為執行工作時特有之累積經驗,留給後續之嘗試、執行與判斷,由agent自行編列、擴充與維護.過長時抽出舊者為`experience_<年月日>.md`,並於本檔註明何時抽出.
 
+## as1379(2026-12-19):callback須於連線關閉完成後才呼叫(R14)
+
+- **「呼叫`close()`」不等於「已關閉」**:`sequelize.close()`回傳promise,sqlite之檔案控制代碼到它完成才釋放;callback早於完成時,使用端立即刪檔或下一輪重建同一檔得`EBUSY`/`EPERM`(推定即`api-modelfile`T1b偶發紅之成因;T1b本身未在本機重現).只在時序上碰巧才現形:各路徑於callback內刪檔30次皆成功,T1b形狀之迴圈於6個低優先權壓力行程下修前兩輪各200次亦皆成功.
+- **決定性重現:佔滿libuv執行緒池**——sqlite3之關閉是非同步工作,於`close()`被呼叫時先排入`UV_THREADPOOL_SIZE`(預設4)個`crypto.pbkdf2`,關閉工作必排在其後,callback內`unlinkSync`即穩定得`EBUSY`,不需sleep,也不需假物件.注意其後排入之非同步寫檔也排在關閉之後(FIFO),寫檔分支之「早於關閉」以此法看不出,須另以可控之`close()`斷言(`api-close`〈C2〉).
+- **sqlite3開檔失敗之連線,`close()`永不回呼**:`Database::Schedule`於未開啟時把關閉排入佇列,開檔失敗之`Work_AfterOpen`不`Process()`,故`sequelize.close()`永遠pending.「改為等關閉完成」類之改動必驗開檔失敗(`storage`為資料夾即可觸發`SQLITE_CANTOPEN`),否則唯一之表現是promise懸置.
+- **mutcheck之寫檔類變異可能在repo根留檔**:把`directory`判斷取反之變異使模型檔寫到cwd(本輪`t.js`,工具已移至`strays`);跑完以`git status`核對.
+
 ## as1203(2026-12-15):資料庫內之文字一律只是字串(R12、R13)
 
 - **「程式碼或文字」不能由字串形狀判斷**:修前以`/^sequelize\.[^(]+\(.*\)$/`、`_.trim(…,'"')`、`_.trimStart(…,'N')`判斷預設值,資料庫內合法之預設值(`'x()'`、`"dq"`、`Nancy`)因而被當成程式碼或被削掉字元.改為:只有預設值恰為識別字加`()`才是`sequelize.fn`,日期型別之固定關鍵字才是`sequelize.literal`,其餘一律字串;sqlite因`describeTable`只給去引號之文字,須另讀`PRAGMA table_info`原文,以`WeakSet`標記「已知字串」,不以字串形狀猜.
