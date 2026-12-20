@@ -1,6 +1,7 @@
 import path from 'path'
 import genPm from 'wsemi/src/genPm.mjs'
 import isstr from 'wsemi/src/isstr.mjs'
+import isestr from 'wsemi/src/isestr.mjs'
 import isFileName from 'wsemi/src/isFileName.mjs'
 import getOptReader from 'wsemi/src/getOptReader.mjs'
 import getDiag from 'wsemi/src/getDiag.mjs'
@@ -31,8 +32,8 @@ function getStoragePaths(dialect, storage, database) {
     if (dialect !== 'sqlite') {
         return []
     }
-    let p = isstr(storage) && storage !== '' ? storage : database
-    if (!isstr(p) || p === '') {
+    let p = isestr(storage) ? storage : database
+    if (!isestr(p)) {
         return []
     }
     return [p, path.normalize(p), path.resolve(p)]
@@ -183,7 +184,7 @@ function WAutoSequelize(opt = {}) {
     }
 
     //auto, 缺少資料庫驅動等情形由sequelize同步拋出(後端之外來值), 以reject交出(不同步拋出), 經diag.err
-    //isFileName為wsemi之檔名判斷(auto-sequelize.js為CJS無法同步載入ESM, 由此注入), 寫出模型檔前以之檢查全部表名
+    //isFileName為wsemi之檔名判斷, 由此注入AutoSequelize, 寫出模型檔前以之檢查全部表名
     let auto = null
     try {
         auto = new AutoSequelize(database, username, password, options, logErr, (name) => isFileName(name))

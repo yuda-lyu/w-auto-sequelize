@@ -744,4 +744,96 @@ describe('unit-modelfile (R12 其餘方言: 描述表之注入與SQL逐字)', fu
             assert.strictEqual(({}).type, undefined, 'Object.prototype之汙染未復原')
         })
     })
+
+
+    //U10 表清單之元素形狀(rulebook R15): showAllTables於mysql、postgres、sqlite回表名字串, 於mariadb、mssql回{ tableName, schema }物件(取tableName);
+    //mariadb之公開介面全程(sequelize之mariadb方言為真實程式)另見test/api-mariadb.test.mjs
+    describe('U10 表清單之元素形狀: 字串與{ tableName, schema }物件', function() {
+        this.timeout(15000)
+
+        let NAMES = ['t1', 't2', 't3']
+        let SHAPES = {
+            mysql: (n) => n,
+            postgres: (n) => n,
+            sqlite: (n) => n,
+            mariadb: (n) => ({ tableName: n, schema: 'db1' }),
+            mssql: (n) => ({ tableName: n, schema: 'dbo' }),
+        }
+        let descOf = () => new Map(NAMES.map((n) => [n, mk([['c', col('INT(11)')]])]))
+
+        it('U10 五方言: 模型文字、tables之鍵皆為表名, 外鍵查詢帶表名而非[object Object]', async function() {
+            for (let [dialect, shape] of Object.entries(SHAPES)) {
+                let r = await inject({ dialect, tables: NAMES.map(shape), desc: descOf() })
+                assert.strictEqual(r.err, null, `${dialect}: ${r.err && r.err.message}`)
+                assert.deepStrictEqual(Object.keys(r.text).sort(), NAMES, dialect)
+                assert.deepStrictEqual(Object.keys(r.tables).sort(), NAMES, dialect)
+                for (let n of NAMES) {
+                    assert.strictEqual(loadModel(r.text[n]).name, n, dialect)
+                    assert.ok(r.sqls.some((s) => s.includes(n)), `${dialect}: 查詢未帶${n}`)
+                }
+                assert.ok(!r.sqls.some((s) => s.includes('[object Object]')), dialect)
+            }
+        })
+
+        it('U10 postgres指定schema之表清單(經query取得, 為字串): 表名照舊', async function() {
+            let r = await inject({
+                dialect: 'postgres',
+                tables: [],
+                desc: descOf(),
+                opt: { schema: 's1' },
+                onQuery: (sql) => (sql.includes('information_schema.tables') ? NAMES : []),
+            })
+            assert.strictEqual(r.err, null, String(r.err && r.err.message))
+            assert.deepStrictEqual(Object.keys(r.text).sort(), NAMES)
+        })
+
+        it('U10 tables與skipTables選項(直接使用AutoSequelize者)於物件形清單以表名比對', async function() {
+            for (let dialect of ['mariadb', 'mssql']) {
+                let objs = NAMES.map(SHAPES[dialect])
+                let a = await inject({ dialect, tables: objs, desc: descOf(), opt: { tables: ['t2'] } })
+                assert.deepStrictEqual(Object.keys(a.text), ['t2'], dialect)
+                let b = await inject({ dialect, tables: objs, desc: descOf(), opt: { skipTables: ['t2'] } })
+                assert.deepStrictEqual(Object.keys(b.text).sort(), ['t1', 't3'], dialect)
+            }
+        })
+    })
+
+    describe('U11 外鍵查詢列之唯一鍵、主鍵、流水號判定(方言之isUnique/isPrimaryKey/isSerialKey)', function() {
+
+        this.timeout(15000)
+
+        it('U11 mysql之外鍵查詢列: column_key為UNI者unique, constraint_name為PRIMARY者主鍵, extra為auto_increment者autoIncrement且不寫預設值, 一般外鍵只有references', async function() {
+            //describeTable之回傳不帶autoIncrement, 使模型檔之autoIncrement只來自外鍵查詢列之判定
+            let desc = {
+                t: mk([
+                    ['id', col('INT', { allowNull: false, primaryKey: true, defaultValue: '0' })],
+                    ['code', col('VARCHAR(20)')],
+                    ['ref_id', col('INT')],
+                ]),
+            }
+            let row = (source_column, extra) => ({ source_column, target_table: null, target_column: null, extra: '', column_key: '', ...extra })
+            let rows = [
+                row('id', { constraint_name: 'PRIMARY', column_key: 'PRI', extra: 'auto_increment' }),
+                row('code', { constraint_name: 'uq_code', column_key: 'UNI' }),
+                row('ref_id', { constraint_name: 'fk_ref', column_key: 'MUL', target_table: 'p', target_column: 'id' }),
+            ]
+            let r = await inject({ dialect: 'mysql', tables: ['t'], desc, onQuery: () => rows })
+            assert.strictEqual(r.err, null, String(r.err && r.err.message))
+
+            let flags = (c) => ['isUnique', 'isPrimaryKey', 'isSerialKey'].filter((k) => own(own(own(r.foreignKeys, 't'), c), k) === true)
+            assert.deepStrictEqual(flags('id'), ['isPrimaryKey', 'isSerialKey'])
+            assert.deepStrictEqual(flags('code'), ['isUnique'])
+            assert.deepStrictEqual(flags('ref_id'), [])
+
+            let m = loadModel(r.text.t)
+            assert.ok(m.ok, `載入失敗: ${m.err && m.err.message}`)
+            assert.strictEqual(m.attrs.id.autoIncrement, true)
+            assert.strictEqual(m.attrs.id.primaryKey, true)
+            assert.ok(!hasOwn(m.attrs.id, 'defaultValue'), '流水號欄不寫預設值')
+            assert.strictEqual(m.attrs.code.unique, true)
+            assert.ok(!hasOwn(m.attrs.id, 'unique') && !hasOwn(m.attrs.ref_id, 'unique'), '非唯一鍵欄不寫unique')
+            assert.ok(!hasOwn(m.attrs.code, 'autoIncrement') && !hasOwn(m.attrs.ref_id, 'autoIncrement'), '非流水號欄不寫autoIncrement')
+            assert.deepStrictEqual({ ...m.attrs.ref_id.references }, { model: 'p', key: 'id' })
+        })
+    })
 })

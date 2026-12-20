@@ -223,6 +223,10 @@ catch (err) {
 }
 ```
 
+### mariadb: one model per table (fixed after 1.0.125)
+
+For mariadb, sequelize lists the tables as `{ tableName, schema }` objects. Up to 1.0.125 the package did not take the name out of them: all tables were merged into one `[object Object]` model (one file, holding the columns of one table only), no foreign keys were reported, and the promise still resolved. Now every table gets its own model file and its foreign keys, as with the other dialects. `schema` is not used: the mariadb table list is limited to `opt.database`. Model files written for mariadb by an earlier version have to be generated again; delete `[object Object].js`, it is not overwritten.
+
 ### Breaking changes: failures reject the promise
 
 Before (1.0.52 and earlier) a failed step was only printed, and one failure never ended at all. Now every failure rejects (see above). What changes for users:

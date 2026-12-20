@@ -2,6 +2,11 @@
 
 本檔為執行工作時特有之累積經驗,留給後續之嘗試、執行與判斷,由agent自行編列、擴充與維護.過長時抽出舊者為`experience_<年月日>.md`,並於本檔註明何時抽出.
 
+## as1401(2026-12-20):mariadb之表清單元素為物件(R15)
+
+- **靜默成功之缺陷要看產物本身**:mariadb之清單元素`{ tableName, schema }`未取名時,真實sequelize之`describeTable`照收物件(`supports.schemas`),各表寫到同一個`[object Object].js`、外鍵查詢查無、promise仍resolve;只看有無錯誤看不出來.
+- **不連伺服器驗非sqlite方言之整條流程**:換掉`AbstractConnectionManager.prototype._loadDialectModule`(只對`'mariadb'`回假驅動,事後還原),sequelize之連線管理、查詢結果整理與`QueryInterface`皆走真實碼;假驅動回`INFORMATION_SCHEMA`之原始列.假驅動之`createConnection`**每次須回新物件**:連線池以物件身分追蹤,共用一個物件時`sequelize.close()`永不完成,mocha行程不結束.寫這類案時先以`--exit`加外層逾時跑.
+
 ## as1379(2026-12-19):callback須於連線關閉完成後才呼叫(R14)
 
 - **「呼叫`close()`」不等於「已關閉」**:`sequelize.close()`回傳promise,sqlite之檔案控制代碼到它完成才釋放;callback早於完成時,使用端立即刪檔或下一輪重建同一檔得`EBUSY`/`EPERM`(推定即`api-modelfile`T1b偶發紅之成因;T1b本身未在本機重現).只在時序上碰巧才現形:各路徑於callback內刪檔30次皆成功,T1b形狀之迴圈於6個低優先權壓力行程下修前兩輪各200次亦皆成功.

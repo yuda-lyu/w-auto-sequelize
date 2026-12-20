@@ -351,6 +351,15 @@ describe('api-diaglog-wire', function() {
             assert.strictEqual(got[0][2].message, 'SQLITE_CANTOPEN: open \'***\' / \'***\' / \'***\'')
         })
 
+        it('R8d secrets(sqlite檔案路徑)取自opt.storage: database另為名稱字串時, 診斷輸出之細節遮罩storage之檔案路徑', async function() {
+            let ctx = newCtx()
+            let got = []
+            let value = () => new Error(`SQLITE_CANTOPEN: open '${storage}'`)
+            await withShowAllTablesFail(() => was(opt0(ctx, { database: 'demodb', storage, funLog: (...a) => got.push(a) })).then(() => null, () => null), value)
+            assert.strictEqual(got.length, 1)
+            assert.strictEqual(got[0][2].message, 'SQLITE_CANTOPEN: open \'***\'')
+        })
+
         it('R8d R10 真實驅動(mssql連線127.0.0.1:1被拒): tables catch之safe為{ errType: SequelizeConnectionError, errCode: ESOCKET }(代碼取自original), 帳密不外流, 並reject該錯誤', async function() {
             let got = []
             let { err, isErr, lines } = await capture(() => was({ database: 'somedb', username: USER, password: PW, dialect: 'mssql', host: '127.0.0.1', port: 1, directory: path.join(dir, 'models-mssql'), funLog: (...a) => got.push(a) }))

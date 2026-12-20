@@ -12,6 +12,9 @@ let tsHelper = require('./ts-helper')
 let { ESLint } = require('eslint')
 //寫入模型檔之外來文字之單一出口(rulebook R12): 資料庫內之名稱、型別、預設值、註解、列舉值只是資料, 寫入模型檔之每一段外來文字一律經js-str之函數
 let { jsStr, jsKey, jsProp, jsVal, jsEnum, jsPlain, jsLen, isFnDefault, parseEnum } = require('./js-str')
+//isstr, isfun, wsemi之型別判斷(ESM之default匯出, 取法同js-str.js)
+let isstr = require('wsemi/src/isstr.mjs').default
+let isfun = require('wsemi/src/isfun.mjs').default
 
 
 //hasOwn, getOwn, setOwn, 以資料庫內之名稱(表名、欄名)為鍵存取物件之唯一方式: 一律只認自有屬性, 設定時以defineProperty建立自有屬性;
@@ -25,12 +28,6 @@ function getOwn(obj, key) {
 function setOwn(obj, key, value) {
     Object.defineProperty(obj, key, { value, writable: true, enumerable: true, configurable: true })
     return value
-}
-
-
-//isstr, 原始字串判斷(CJS內無法同步載入ESM之wsemi, 與wsemi isstr同義)
-function isstr(v) {
-    return typeof v === 'string'
 }
 
 
@@ -70,6 +67,13 @@ function restoreProto(fields) {
         setOwn(out, '__proto__', proto)
     }
     return out
+}
+
+
+//tableNameOf, 建表清單之元素: mariadb與mssql之showAllTables回{ tableName, schema }物件(其餘方言回表名字串), 物件取其tableName, 其餘原樣;
+//schema不保留: mariadb之清單查詢限定於config.database一個schema, 無同名表可區分; mssql向來只取表名(跨schema之同名表併為一張, 見規則帳本R15)
+function tableNameOf(t) {
+    return _.has(t, 'tableName') ? t.tableName : t
 }
 
 
@@ -205,22 +209,22 @@ function renderType(_val) {
 
 //AutoSequelize(database, username, password, options, logErr, isFileName)
 //logErr(label, err)為診斷輸出, 由WAutoSequelize提供(經wsemi之getDiag, 本檔不直接呼叫console); 未給者不輸出
-//isFileName(name)為檔名判斷函數(wsemi之isFileName, 本檔為CJS無法同步載入ESM故由WAutoSequelize注入); 寫出模型檔時未給者一律拒絕(不寫任何檔)
+//isFileName(name)為檔名判斷函數(wsemi之isFileName, 由WAutoSequelize注入); 寫出模型檔時未給者一律拒絕(不寫任何檔)
 function AutoSequelize(database, username, password, options, logErr, isFileName) {
     if (options && options.dialect === 'sqlite' && !options.storage) {
         options = _.assign({}, options, { storage: database })
     }
 
-    this.logErr = typeof logErr === 'function' ? logErr : function() {}
+    this.logErr = isfun(logErr) ? logErr : function() {}
 
-    this.isFileName = typeof isFileName === 'function' ? isFileName : null
+    this.isFileName = isfun(isFileName) ? isFileName : null
 
     if (database instanceof Sequelize) {
         this.sequelize = database
     }
     else {
         //logging只接受函數, 其餘(未給、true等)一律false, 不落回sequelize預設的console.log
-        this.sequelize = new Sequelize(database, username, password, _.assign({}, options, { logging: options && _.isFunction(options.logging) ? options.logging : false }))
+        this.sequelize = new Sequelize(database, username, password, _.assign({}, options, { logging: options && isfun(options.logging) ? options.logging : false }))
     }
 
     this.queryInterface = this.sequelize.getQueryInterface()
@@ -324,9 +328,7 @@ AutoSequelize.prototype.build = function(cb) {
     }
 
     function processTablesCore(__tables) {
-        if (self.sequelize.options.dialect === 'mssql') {
-            __tables = _.map(__tables, 'tableName')
-        }
+        __tables = _.map(__tables, tableNameOf)
 
         let tables
 
@@ -396,15 +398,15 @@ AutoSequelize.prototype.build = function(cb) {
                 ref.foreignSources = _.pick(ref, ['source_table', 'source_schema', 'target_schema', 'target_table', 'source_column', 'target_column'])
             }
 
-            if (_.isFunction(self.dialect.isUnique) && self.dialect.isUnique(ref)) {
+            if (isfun(self.dialect.isUnique) && self.dialect.isUnique(ref)) {
                 ref.isUnique = true
             }
 
-            if (_.isFunction(self.dialect.isPrimaryKey) && self.dialect.isPrimaryKey(ref)) {
+            if (isfun(self.dialect.isPrimaryKey) && self.dialect.isPrimaryKey(ref)) {
                 ref.isPrimaryKey = true
             }
 
-            if (_.isFunction(self.dialect.isSerialKey) && self.dialect.isSerialKey(ref)) {
+            if (isfun(self.dialect.isSerialKey) && self.dialect.isSerialKey(ref)) {
                 ref.isSerialKey = true
             }
 
@@ -511,7 +513,7 @@ AutoSequelize.prototype.run = function(callback) {
                 let isUnique = fd.foreignKey && fd.foreignKey.isUnique
 
                 _.each(fieldAttr, function(attr, x) {
-                    let isSerialKey = fd.foreignKey && _.isFunction(self.dialect.isSerialKey) && self.dialect.isSerialKey(fd.foreignKey)
+                    let isSerialKey = fd.foreignKey && isfun(self.dialect.isSerialKey) && self.dialect.isSerialKey(fd.foreignKey)
 
                     // We don't need the special attribute from postgresql describe table..
                     if (attr === 'special') {
