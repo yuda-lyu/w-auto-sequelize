@@ -135,4 +135,21 @@ describe('api-mariadb (R15 表清單之元素為{ tableName, schema }物件)', f
         assert.strictEqual(m2.attrs.t1_id.references.key, 'id')
     })
 
+    it('R12 資料庫回報之列舉型別為小寫enum(...)(伺服器之原始列): 模型檔為DataTypes.ENUM與各值, 不是型別字串', async function() {
+        //sequelize之describeTable把開頭之enum轉為ENUM(值保留大小寫), 故本套件只須認大寫
+        let directory = path.join(dirTmp, 'models-enum')
+        let t1 = COLUMNS.t1
+        COLUMNS.t1 = [...t1, col('st', 'enum(\'aB\',\'c d\')'), col('su', 'ENUM(\'x\')')]
+        try {
+            await withFakeMariadb([], () => was({ database: 'db1', username: 'u', password: 'pw12345', dialect: 'mariadb', port: 3306, directory }))
+        }
+        finally {
+            COLUMNS.t1 = t1
+        }
+        let m1 = loadModel(fs.readFileSync(path.join(directory, 't1.js'), 'utf8'))
+        assert.ok(m1.ok, String(m1.err && m1.err.message))
+        assert.strictEqual(m1.attrs.st.type, 'DataTypes.ENUM("aB","c d")')
+        assert.strictEqual(m1.attrs.su.type, 'DataTypes.ENUM("x")')
+    })
+
 })

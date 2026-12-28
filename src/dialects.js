@@ -69,6 +69,9 @@ exports.sqlite = {
 }
 
 exports.mysql = {
+    //listsPrimaryKey, 外鍵查詢之結果是否逐欄列出主鍵約束(mysql、mariadb、mssql為是): 為是者, 欄有查詢結果而無主鍵之列即不是主鍵
+    //(沒有主鍵之表, mysql把不可空之唯一鍵描述為主鍵, 以此分辨); sqlite之結果只有外鍵、postgres之結果只列各約束之第一欄, 兩者以欄位描述之primaryKey為準
+    listsPrimaryKey: true,
     /**
    * Generates an SQL query that returns all foreign keys of a table.
    *
@@ -218,6 +221,8 @@ exports.postgres = {
 }
 
 exports.mssql = {
+    //listsPrimaryKey, 見mysql
+    listsPrimaryKey: true,
     /**
    * Generates an SQL query that returns all foreign keys of a table.
    *

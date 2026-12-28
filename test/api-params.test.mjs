@@ -161,18 +161,18 @@ describe('api-params (R13 參數檢查: getOptReader、固定訊息、全為reje
         assert.strictEqual(typeof v, 'number')
     })
 
-    it('P6 directory: 未給為預設(./models, 此處不測), 空值(null、\'\'、0、false)不寫檔, 非字串之真值reject固定訊息(不回顯)', async function() {
-        for (let v of [null, '', 0, false]) {
+    it('P6 directory: 未給為預設(./models, 此處不測), null與\'\'不寫檔, 其餘非字串(含0、false、NaN、0n)reject固定訊息(不回顯)', async function() {
+        for (let v of [null, '']) {
             let opt = base()
             opt.directory = v
             let o = await outcome(opt)
             assert.strictEqual(o.state, 'resolved', String(v))
         }
-        for (let v of [5, true, {}, [], () => {}]) {
+        for (let v of [5, true, {}, [], () => {}, 0, -0, false, NaN, 0n]) {
             let opt = base()
             opt.directory = v
             let o = await outcome(opt)
-            assert.strictEqual(o.state, 'rejected')
+            assert.strictEqual(o.state, 'rejected', `${typeof v} ${String(v)}`)
             assert.strictEqual(o.v, 'invalid opt.directory: must be a string')
         }
     })
@@ -191,6 +191,33 @@ describe('api-params (R13 參數檢查: getOptReader、固定訊息、全為reje
             assert.strictEqual(o.v, `invalid opt.${k}: must not contain a NUL character`, k)
             assert.ok(!fs.existsSync(md), '不建資料夾')
         }
+    })
+
+    it('P6 sqlite未給storage(以database為資料庫檔路徑)而database含NUL: reject固定訊息, 不回顯該值, 不建資料夾; storage為空字串者亦同', async function() {
+        let md = path.join(dir, 'nul-models-db')
+        for (let v of [db + '\x00x', '\x00' + db, '\x00']) {
+            for (let ex of [{}, { storage: '' }, { storage: null }]) {
+                let opt = base()
+                delete opt.storage
+                Object.assign(opt, ex, { database: v, directory: md })
+                let o = await outcome(opt)
+                assert.strictEqual(o.state, 'rejected', JSON.stringify(ex))
+                assert.strictEqual(o.v, 'invalid opt.database: must not contain a NUL character', JSON.stringify(ex))
+                assert.ok(!fs.existsSync(md), '不建資料夾')
+            }
+        }
+    })
+
+    it('P6 database不作為路徑者不受上項限制: sqlite已給storage時照常完成; 其餘方言不以此訊息拒收', async function() {
+        let opt = base()
+        opt.database = 'name\x00x'
+        let o = await outcome(opt)
+        assert.strictEqual(o.state, 'resolved', String(o.v))
+        assert.deepStrictEqual(Object.keys(o.v.tables), ['t'])
+        //mssql連本機不通之埠1(不外連): 走到連線才失敗, 不是參數檢查之固定訊息
+        let o2 = await outcome({ database: 'name\x00x', username: 'user-9x', password: 'Zq9-pw', dialect: 'mssql', port: 1, directory: '' })
+        assert.strictEqual(o2.state, 'rejected')
+        assert.notStrictEqual(o2.v, 'invalid opt.database: must not contain a NUL character')
     })
 
     it('P7 每個鍵只讀一次(含存取子屬性), 不寫回opt: 讀取次數皆為1, opt於呼叫前後相同', async function() {

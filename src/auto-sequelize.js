@@ -12,22 +12,35 @@ let tsHelper = require('./ts-helper')
 let { ESLint } = require('eslint')
 //寫入模型檔之外來文字之單一出口(rulebook R12): 資料庫內之名稱、型別、預設值、註解、列舉值只是資料, 寫入模型檔之每一段外來文字一律經js-str之函數
 let { jsStr, jsKey, jsProp, jsVal, jsEnum, jsPlain, jsLen, isFnDefault, parseEnum } = require('./js-str')
-//isstr, isfun, wsemi之型別判斷(ESM之default匯出, 取法同js-str.js)
+//wsemi之函數(ESM之default匯出, 取法同js-str.js)
 let isstr = require('wsemi/src/isstr.mjs').default
 let isfun = require('wsemi/src/isfun.mjs').default
+let rep = require('wsemi/src/rep.mjs').default
+let strdelright = require('wsemi/src/strdelright.mjs').default
+let setOwnKey = require('wsemi/src/setOwnKey.mjs').default
 
 
-//hasOwn, getOwn, setOwn, 以資料庫內之名稱(表名、欄名)為鍵存取物件之唯一方式: 一律只認自有屬性, 設定時以defineProperty建立自有屬性;
+//WRITE_LIMIT, 同時寫出之模型檔數上限
+const WRITE_LIMIT = 16
+
+
+//getOwn(讀)與wsemi之setOwnKey(寫), 以資料庫內之名稱(表名、欄名)為鍵存取物件之唯一方式: 一律只認自有屬性;
 //'__proto__'、'constructor'、'toString'等名稱不會落到原型鏈(讀取會取到Object.prototype、賦值會改原型而使該項遺失或汙染), 其結果於回傳之tables、foreignKeys與模型檔皆保有該名稱
+//setOwnKey之鍵只收字串, 可能不是字串者(外鍵查詢結果之來源欄可為null)先以String()轉換
 let hasOwn = Object.prototype.hasOwnProperty
 
 function getOwn(obj, key) {
     return hasOwn.call(obj, key) ? obj[key] : undefined
 }
 
-function setOwn(obj, key, value) {
-    Object.defineProperty(obj, key, { value, writable: true, enumerable: true, configurable: true })
-    return value
+
+//sortByName, 鍵(表名)依字碼次序排列之新物件: 各表之查詢為非同步, 完成次序不定; 整數形狀之鍵(如'10')由JS引擎依數值排在最前
+function sortByName(obj) {
+    let out = {}
+    _.each(_.keys(obj).sort(), function(k) {
+        setOwnKey(out, k, getOwn(obj, k))
+    })
+    return out
 }
 
 
@@ -60,18 +73,18 @@ function FixedMsg(message) {
 function restoreProto(fields) {
     let out = {}
     _.each(_.keys(fields), function(k) {
-        setOwn(out, k, fields[k])
+        setOwnKey(out, k, fields[k])
     })
     let proto = Object.getPrototypeOf(fields)
     if (proto !== null && proto !== Object.prototype && _.isObject(proto) && isstr(proto.type)) {
-        setOwn(out, '__proto__', proto)
+        setOwnKey(out, '__proto__', proto)
     }
     return out
 }
 
 
 //tableNameOf, 建表清單之元素: mariadb與mssql之showAllTables回{ tableName, schema }物件(其餘方言回表名字串), 物件取其tableName, 其餘原樣;
-//schema不保留: mariadb之清單查詢限定於config.database一個schema, 無同名表可區分; mssql向來只取表名(跨schema之同名表併為一張, 見規則帳本R15)
+//schema不保留: mariadb之清單查詢限定於config.database一個schema, 無同名表可區分; mssql之清單不分schema, 有同名表者由processTablesCore拒絕(見規則帳本R15)
 function tableNameOf(t) {
     return _.has(t, 'tableName') ? t.tableName : t
 }
@@ -255,17 +268,47 @@ AutoSequelize.prototype.build = function(cb) {
     function callback(err) {
         if (finished) return
         finished = true
+        if (!err) {
+            self.tables = sortByName(self.tables)
+            self.foreignKeys = sortByName(self.foreignKeys)
+        }
         cb(err)
     }
 
-    //fixSqliteDefaults, sqlite之describeTable以replace(/'/g, '')去除預設值內所有單引號(sequelize sqlite/query.js), 預設值之單引號因而遺失;
-    //另以PRAGMA table_info取原始之預設值: 為'...'字串字面值者還原其內容(''為單引號), 其餘(如(datetime('now')))取原文; 不經sequelize之紀錄(logging:false), 其餘方言不受影響
-    function fixSqliteDefaults(table, fields) {
+    //sqliteTableInfo, sqlite之PRAGMA table_info(各欄之名稱、原始預設值、主鍵次序pk); 不經sequelize之紀錄(logging:false)
+    function sqliteTableInfo(table) {
         return self.sequelize.query('PRAGMA table_info(' + dialects.sqlite.quoteIdent(table) + ');', {
             type: self.sequelize.QueryTypes.SELECT,
             raw: true,
             logging: false
-        }).then(function(rows) {
+        })
+    }
+
+    //fillSqliteTargets, sqlite之外鍵省略目標欄(REFERENCES parent)者, 查詢結果之to為null, 其意為父表之主鍵: 依父表主鍵之次序補上欄名;
+    //父表不存在、無主鍵或主鍵欄數與該外鍵(同id之列)之欄數不同者, sqlite亦視為無效之外鍵, 不補(該欄不寫出references)
+    function fillSqliteTargets(rows) {
+        let parents = _.uniq(_.map(_.reject(rows, function(r) {
+            return isstr(r.to)
+        }), 'table'))
+        return Promise.all(_.map(parents, sqliteTableInfo)).then(function(infos) {
+            let pks = new Map()
+            _.each(parents, function(parent, i) {
+                pks.set(parent, _.map(_.sortBy(_.filter(infos[i], function(c) {
+                    return c.pk > 0
+                }), 'pk'), 'name'))
+            })
+            let sizes = _.countBy(rows, 'id')
+            return _.map(rows, function(r) {
+                if (isstr(r.to) || pks.get(r.table).length !== sizes[r.id]) return r
+                return _.assign({}, r, { to: pks.get(r.table)[r.seq] })
+            })
+        })
+    }
+
+    //fixSqliteDefaults, sqlite之describeTable以replace(/'/g, '')去除預設值內所有單引號(sequelize sqlite/query.js), 預設值之單引號因而遺失;
+    //另以PRAGMA table_info取原始之預設值: 為'...'字串字面值者還原其內容(''為單引號), 其餘(如(datetime('now')))取原文; 其餘方言不受影響
+    function fixSqliteDefaults(table, fields) {
+        return sqliteTableInfo(table).then(function(rows) {
             let orig = new Map()
             _.each(rows, function(r) {
                 orig.set(r.name, r.dflt_value)
@@ -293,7 +336,7 @@ AutoSequelize.prototype.build = function(cb) {
             }
             return fields
         }).then(function(fields) {
-            setOwn(self.tables, table, fields)
+            setOwnKey(self.tables, String(table), fields)
             _callback()
         }, _callback)
     }
@@ -336,6 +379,15 @@ AutoSequelize.prototype.build = function(cb) {
         else if (self.options.skipTables) tables = _.difference(__tables, self.options.skipTables)
         else tables = __tables
 
+        //同名而分屬不同schema之表: 結果以表名為鍵, 無法並存, 以固定訊息拒絕(不含表名), 不併為一張而回報成功
+        let names = new Set(tables)
+        let picked = _.filter(__tables, function(t) {
+            return names.has(t)
+        })
+        if (picked.length > names.size) {
+            return callback(new FixedMsg('invalid table list: the same table name is in more than one schema, no model file written'))
+        }
+
         async.each(tables, mapForeignKeys, mapTables)
 
         function mapTables(err) {
@@ -367,6 +419,8 @@ AutoSequelize.prototype.build = function(cb) {
             type: self.sequelize.QueryTypes.SELECT,
             raw: true
         }).then(function (res) {
+            return self.sequelize.options.dialect === 'sqlite' ? fillSqliteTargets(res) : res
+        }).then(function (res) {
             _.each(res, assignColumnDetails)
         }).then(function () {
             fn()
@@ -393,7 +447,8 @@ AutoSequelize.prototype.build = function(cb) {
                 target_schema: self.sequelize.options.database
             }, ref)
 
-            if (!_.isEmpty(_.trim(ref.source_column)) && !_.isEmpty(_.trim(ref.target_column))) {
+            //沒有值者為null; 欄名可為空白字元, 不以內容判斷
+            if (isstr(ref.source_column) && isstr(ref.target_column)) {
                 ref.isForeignKey = true
                 ref.foreignSources = _.pick(ref, ['source_table', 'source_schema', 'target_schema', 'target_table', 'source_column', 'target_column'])
             }
@@ -412,9 +467,10 @@ AutoSequelize.prototype.build = function(cb) {
 
             let fks = getOwn(self.foreignKeys, table)
             if (fks === undefined) {
-                fks = setOwn(self.foreignKeys, table, {})
+                fks = {}
+                setOwnKey(self.foreignKeys, String(table), fks)
             }
-            setOwn(fks, ref.source_column, _.assign({}, getOwn(fks, ref.source_column), ref))
+            setOwnKey(fks, String(ref.source_column), _.assign({}, getOwn(fks, ref.source_column), ref))
         }
     }
 }
@@ -438,9 +494,6 @@ AutoSequelize.prototype.run = function(callback) {
         }
 
         let spaces = ''
-        for (let x = 0; x < self.options.indentation; ++x) {
-            spaces += (self.options.spaces === true ? ' ' : '\t')
-        }
 
         //genTable, 一張表之模型檔文字: 資料庫內之名稱、型別、預設值、註解、列舉值一律經js-str之函數成為字串字面值
         function genTable(table) {
@@ -512,11 +565,15 @@ AutoSequelize.prototype.run = function(callback) {
 
                 let isUnique = fd.foreignKey && fd.foreignKey.isUnique
 
+                //isPrimaryKey, 以欄位描述之primaryKey為準(兼為外鍵者亦同); 外鍵查詢逐欄列出主鍵約束之方言(listsPrimaryKey), 該欄有查詢結果而無主鍵之列者不是主鍵
+                let isPrimaryKey = fd.primaryKey === true && (!fd.foreignKey || !self.dialect.listsPrimaryKey || !!fd.foreignKey.isPrimaryKey)
+
                 _.each(fieldAttr, function(attr, x) {
                     let isSerialKey = fd.foreignKey && isfun(self.dialect.isSerialKey) && self.dialect.isSerialKey(fd.foreignKey)
 
                     // We don't need the special attribute from postgresql describe table..
-                    if (attr === 'special') {
+                    //sqlite之描述另含references物件, 外鍵由下方之foreignKey寫出
+                    if (attr === 'special' || attr === 'references') {
                         return true
                     }
 
@@ -533,7 +590,7 @@ AutoSequelize.prototype.run = function(callback) {
                         else return true
                     }
                     else if (attr === 'primaryKey') {
-                        if (fd[attr] === true && (!_.has(fd, 'foreignKey') || (_.has(fd, 'foreignKey') && !!fd.foreignKey.isPrimaryKey))) {
+                        if (isPrimaryKey) {
                             out += spaces + spaces + spaces + 'primaryKey: true'
                         }
                         else return true
@@ -606,8 +663,7 @@ AutoSequelize.prototype.run = function(callback) {
                 _.each(self.options.additional, addAdditionalOption)
             }
 
-            out = out.trim()
-            out = out.substring(0, out.length - 1)
+            out = strdelright(out.trim(), 1)
             out += '\n' + spaces + '}'
 
             // typescript end table in definitions file
@@ -634,8 +690,10 @@ AutoSequelize.prototype.run = function(callback) {
 
         //產生各表之模型檔文字, 任一步拋錯(如外來文字無法轉為字串)皆以callback(err)結束, 不寫出模型檔
         try {
+            spaces = rep(self.options.spaces === true ? ' ' : '\t', self.options.indentation)
+
             _.each(_.keys(self.tables), function(table) {
-                setOwn(text, table, genTable(table))
+                setOwnKey(text, table, genTable(table))
             })
 
             // typescript generate tables
@@ -659,7 +717,8 @@ AutoSequelize.prototype.run = function(callback) {
     }
 }
 
-//write(attributes, typescriptFiles, callback): 寫出模型檔; 先檢查全部檔名(表名須可作為檔名), 有不可用者整批拒絕(callback一個FixedMsg, 不建資料夾、不寫任何檔)
+//write(attributes, typescriptFiles, callback): 寫出模型檔; 先檢查全部檔名(表名須可作為檔名), 有不可用者整批拒絕(callback一個FixedMsg, 不建資料夾、不寫任何檔);
+//某檔寫出失敗不影響其餘各檔, 全部結束後才callback(其後不再有寫檔), 交出者為tables次序中之第一個錯誤
 AutoSequelize.prototype.write = function(attributes, typescriptFiles, callback) {
     let tables = _.keys(attributes)
     let self = this
@@ -691,8 +750,12 @@ AutoSequelize.prototype.write = function(attributes, typescriptFiles, callback) 
         return callback(err)
     }
 
-    // eslint-disable-next-line multiline-ternary
-    async.each(tables, createFile, !self.options.eslint ? callback : function() {
+    let errs = []
+    async.eachOfLimit(tables, WRITE_LIMIT, createFile, function() {
+        let err = _.find(errs, Boolean) || null
+        if (err || !self.options.eslint) {
+            return callback(err)
+        }
         // let engine = new CLIEngine({ fix: true })
         // let report = engine.executeOnFiles([self.options.directory])
         // CLIEngine.outputFixes(report)
@@ -711,9 +774,12 @@ AutoSequelize.prototype.write = function(attributes, typescriptFiles, callback) 
         }
     }
 
-    function createFile(table, _callback) {
+    function createFile(table, i, _callback) {
         let fileName = fileNameOf(table)
-        fs.writeFile(path.resolve(path.join(self.options.directory, fileName + (self.options.typescript ? '.ts' : '.js'))), getOwn(attributes, table), _callback)
+        fs.writeFile(path.resolve(path.join(self.options.directory, fileName + (self.options.typescript ? '.ts' : '.js'))), getOwn(attributes, table), function(err) {
+            errs[i] = err
+            _callback()
+        })
     }
 }
 

@@ -9,7 +9,7 @@ import { mkDb, capture, patch, PW, USER, mkSecretErr, withShowAllTablesFail, wit
 
 //rulebook R9、R10: 失敗一律reject(不懸置、不以空結果或部分結果resolve), 以sqlite實跑WAutoSequelize
 //  R9  輸出資料夾(opt.directory)建立失敗(為既有檔案、父層為既有檔案)即reject: 值為fs之錯誤(經diag.err, 訊息只帶路徑), 不懸置、不產生unhandledRejection;
-//      opt.directory非字串(且非空值)者於連線前以固定字串reject, 訊息不回顯該值
+//      opt.directory只有null與''表示不寫檔(未給為預設), 其餘非字串者於連線前以固定字串reject, 訊息不回顯該值
 //  R10 建表清單、描述表與外鍵查詢失敗即reject(值為後端錯誤, 經diag.err), 診斷輸出(標籤與摘要)照舊, 關閉連線, 不寫出任何模型檔; 資料庫沒有表不是失敗
 
 
@@ -94,8 +94,8 @@ describe('api-reject', function() {
             assert.strictEqual(fs.readFileSync(file, 'utf8'), 'x')
         })
 
-        it('R9 directory為非字串(且非空值): 於連線前以固定字串reject, 訊息不回顯該值, 不執行任何sql', async function() {
-            for (let v of [123456789, true, {}, [], () => {}, Symbol('sv987'), Object('sv654'), { toString: () => 'sv321' }]) {
+        it('R9 directory為非字串(null除外; 含0、false、NaN、0n): 於連線前以固定字串reject, 訊息不回顯該值, 不執行任何sql', async function() {
+            for (let v of [123456789, true, {}, [], () => {}, Symbol('sv987'), Object('sv654'), { toString: () => 'sv321' }, 0, false, NaN, 0n]) {
                 let got = []
                 let { res: out, seen } = await watchUnhandled(() => outcome(was(getOpt({ directory: v, logging: true, funLog: (...a) => got.push(a) }))))
                 assert.strictEqual(out.state, 'rejected', `${typeof v}: ${out.state}`)
@@ -105,8 +105,8 @@ describe('api-reject', function() {
             }
         })
 
-        it('R9 directory為空值(null、\'\'、0、false): 不建立資料夾、不寫出模型檔, 只回傳結果(JSDoc: 空值者不寫出模型檔)', async function() {
-            for (let v of [null, '', 0, false]) {
+        it('R9 directory為null或\'\': 不建立資料夾、不寫出模型檔, 只回傳結果', async function() {
+            for (let v of [null, '']) {
                 let writes = []
                 let restore = patch(fs, 'writeFile', (p, ...a) => {
                     writes.push(p)

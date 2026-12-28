@@ -5,6 +5,7 @@ import Sequelize from 'sequelize'
 import isFileName from 'wsemi/src/isFileName.mjs'
 import AutoSequelize from '../src/auto-sequelize.js'
 import dialects from '../src/dialects.js'
+import tsHelper from '../src/ts-helper.js'
 import { loadModel } from './tools/modelVm.mjs'
 import { DANGER } from './tools/dangerStrs.mjs'
 
@@ -787,6 +788,13 @@ describe('unit-modelfile (R12 其餘方言: 描述表之注入與SQL逐字)', fu
             assert.deepStrictEqual(Object.keys(r.text).sort(), NAMES)
         })
 
+        it('U10 表名不是字串(僅第三方showAllTables可能給出之數字): tables、foreignKeys與模型文字皆以其字串為鍵, 不拋錯', async function() {
+            let row = { constraint_name: 'fk', source_column: 'c', target_table: 'u', target_column: 'id', extra: '', column_key: 'MUL' }
+            let r = await inject({ dialect: 'mysql', tables: [5], desc: new Map([[5, mk([['c', col('INT(11)')]])]]), onQuery: () => [row] })
+            assert.strictEqual(r.err, null, String(r.err && r.err.message))
+            assert.deepStrictEqual([Object.keys(r.tables), Object.keys(r.foreignKeys), Object.keys(r.text)], [['5'], ['5'], ['5']])
+        })
+
         it('U10 tables與skipTables選項(直接使用AutoSequelize者)於物件形清單以表名比對', async function() {
             for (let dialect of ['mariadb', 'mssql']) {
                 let objs = NAMES.map(SHAPES[dialect])
@@ -834,6 +842,155 @@ describe('unit-modelfile (R12 其餘方言: 描述表之注入與SQL逐字)', fu
             assert.ok(!hasOwn(m.attrs.id, 'unique') && !hasOwn(m.attrs.ref_id, 'unique'), '非唯一鍵欄不寫unique')
             assert.ok(!hasOwn(m.attrs.code, 'autoIncrement') && !hasOwn(m.attrs.ref_id, 'autoIncrement'), '非流水號欄不寫autoIncrement')
             assert.deepStrictEqual({ ...m.attrs.ref_id.references }, { model: 'p', key: 'id' })
+        })
+    })
+
+
+    //U12 主鍵與外鍵並存(rulebook R16): sqlite之實檔案見test/api-result.test.mjs, 此處為其餘方言之外鍵查詢形狀
+    describe('U12 主鍵之判定: 描述為主鍵之欄兼為外鍵', function() {
+        this.timeout(15000)
+
+        //pkOf, 模型檔內各欄是否有primaryKey與references: { 欄名: [主鍵, 外鍵目標] }
+        let pkOf = (text) => {
+            let m = loadModel(text)
+            assert.ok(m.ok, `載入失敗: ${m.err && m.err.message}`)
+            return Object.fromEntries(m.keys.map((k) => {
+                let a = own(m.attrs, k)
+                return [k, [a.primaryKey === true, a.references ? `${a.references.model}.${a.references.key}` : null]]
+            }))
+        }
+        let pk = (type) => col(type, { allowNull: false, primaryKey: true })
+
+        it('U12 postgres(外鍵查詢只列各約束之第一欄): 複合主鍵之各欄皆寫出primaryKey, 兼為外鍵者另有references; 不是主鍵之外鍵欄不寫', async function() {
+            let rows = [
+                { constraint_name: 'j_pkey', source_column: 'a', contype: 'p', target_table: null, target_column: null, extra: null },
+                { constraint_name: 'fk_a', source_column: 'a', contype: 'f', target_table: 'p', target_column: 'id', extra: null },
+                { constraint_name: 'fk_b', source_column: 'b', contype: 'f', target_table: 'q', target_column: 'id', extra: null },
+                { constraint_name: 'fk_c', source_column: 'c', contype: 'f', target_table: 'r', target_column: 'id', extra: null },
+            ]
+            let desc = { j: mk([['a', pk('INTEGER')], ['b', pk('INTEGER')], ['d', pk('INTEGER')], ['c', col('INTEGER')], ['e', col('INTEGER')]]) }
+            let r = await inject({ dialect: 'postgres', tables: ['j'], desc, onQuery: () => rows })
+            assert.strictEqual(r.err, null, String(r.err && r.err.message))
+            assert.deepStrictEqual(pkOf(r.text.j), { a: [true, 'p.id'], b: [true, 'q.id'], d: [true, null], c: [false, 'r.id'], e: [false, null] })
+        })
+
+        it('U12 mysql、mariadb、mssql(外鍵查詢逐欄列出主鍵約束): 複合主鍵兼外鍵之各欄皆寫出primaryKey與references', async function() {
+            let my = (c, t) => [
+                { constraint_name: 'PRIMARY', source_column: c, target_table: null, target_column: null, extra: '', column_key: 'PRI' },
+                { constraint_name: 'fk_' + c, source_column: c, target_table: t, target_column: 'id', extra: '', column_key: 'PRI' },
+            ]
+            let ms = (c, t) => [
+                { constraint_name: 'PK_j', source_column: c, target_table: null, target_column: null, constraint_type: 'PRIMARY KEY', is_identity: false },
+                { constraint_name: 'FK_' + c, source_column: c, target_table: t, target_column: 'id', constraint_type: 'FOREIGN KEY', is_identity: false },
+            ]
+            for (let [dialect, f] of [['mysql', my], ['mariadb', my], ['mssql', ms]]) {
+                let desc = { j: mk([['a', pk('INT')], ['b', pk('INT')], ['c', col('INT')]]) }
+                let r = await inject({ dialect, tables: ['j'].map((n) => (dialect === 'mssql' ? { tableName: n } : n)), desc, onQuery: () => [...f('a', 'p'), ...f('b', 'q')] })
+                assert.strictEqual(r.err, null, `${dialect}: ${r.err && r.err.message}`)
+                assert.deepStrictEqual(pkOf(r.text.j), { a: [true, 'p.id'], b: [true, 'q.id'], c: [false, null] }, dialect)
+            }
+        })
+
+        it('U12 mysql、mariadb之表沒有主鍵(不可空之唯一鍵欄被描述為主鍵): 外鍵查詢只有唯一鍵之列者不寫primaryKey; mssql以相同方式判斷', async function() {
+            let my = { constraint_name: 'uq_c', source_column: 'c', target_table: null, target_column: null, extra: '', column_key: 'UNI' }
+            let ms = { constraint_name: 'UQ_c', source_column: 'c', target_table: null, target_column: null, constraint_type: 'UNIQUE', is_identity: false }
+            for (let [dialect, row] of [['mysql', my], ['mariadb', my], ['mssql', ms]]) {
+                let r = await inject({ dialect, tables: ['t'], desc: { t: mk([['c', pk('INT')], ['d', pk('INT')]]) }, onQuery: () => [row] })
+                assert.strictEqual(r.err, null, String(r.err && r.err.message))
+                //沒有查詢結果之欄(d)以描述為準
+                assert.deepStrictEqual(pkOf(r.text.t), { c: [false, null], d: [true, null] }, dialect)
+            }
+        })
+
+        it('U12 外鍵查詢列之來源欄或目標欄為null: 不是外鍵(不寫references), foreignKeys仍保有該列(來源欄為null者鍵為\'null\')', async function() {
+            let rows = [
+                { constraint_name: 'x1', source_column: null, target_table: 'u', target_column: 'id', extra: '', column_key: '' },
+                { constraint_name: 'x2', source_column: 'c', target_table: 'u', target_column: null, extra: '', column_key: '' },
+            ]
+            let r = await inject({ dialect: 'mysql', tables: ['t'], desc: { t: mk([['c', col('INT(11)')]]) }, onQuery: () => rows })
+            assert.strictEqual(r.err, null, String(r.err && r.err.message))
+            let fks = own(r.foreignKeys, 't')
+            assert.deepStrictEqual(Object.keys(fks), ['null', 'c'])
+            assert.deepStrictEqual([fks.null.constraint_name, fks.c.constraint_name], ['x1', 'x2'])
+            assert.ok(!hasOwn(fks.null, 'isForeignKey') && !hasOwn(fks.c, 'isForeignKey'))
+            assert.deepStrictEqual(pkOf(r.text.t), { c: [false, null] })
+        })
+    })
+
+
+    //U13 同名而分屬不同schema之表(rulebook R15)
+    describe('U13 建表清單內有同名之表(分屬不同schema)', function() {
+        this.timeout(15000)
+
+        const MSG = 'invalid table list: the same table name is in more than one schema, no model file written'
+        let wdir = path.resolve('./test/_tmp/unit-modelfile-u13')
+        let desc = () => new Map(['t1', 't2', 'secret_t'].map((n) => [n, mk([['c', col('INT')]])]))
+
+        after(function() {
+            fs.rmSync(wdir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 })
+        })
+
+        it('U13 mssql(物件形)與postgres(字串形): 以固定訊息結束(不含表名), 不查外鍵、不描述表、不建資料夾, 不論directory是否為空', async function() {
+            let lists = {
+                mssql: [{ tableName: 't1', schema: 'dbo' }, { tableName: 'secret_t', schema: 'dbo' }, { tableName: 'secret_t', schema: 'sales' }],
+                postgres: ['t1', 'secret_t', 'secret_t'],
+            }
+            for (let [dialect, tables] of Object.entries(lists)) {
+                for (let directory of ['', path.join(wdir, dialect)]) {
+                    let r = await inject({ dialect, tables, desc: desc(), opt: { directory } })
+                    assert.ok(r.err instanceof AutoSequelize.FixedMsg, dialect)
+                    assert.strictEqual(r.err.message, MSG)
+                    assert.strictEqual(r.text, undefined)
+                    assert.deepStrictEqual(r.sqls, [], `${dialect}: 不再查詢`)
+                    assert.deepStrictEqual(r.tables, {})
+                    assert.ok(!fs.existsSync(wdir), '不建資料夾')
+                }
+            }
+        })
+
+        it('U13 tables、skipTables選項(直接使用AutoSequelize者)未選取同名之表時照常完成, 選取者拒絕', async function() {
+            let tables = [{ tableName: 't1', schema: 'dbo' }, { tableName: 't2', schema: 'dbo' }, { tableName: 't2', schema: 'sales' }]
+            let run = (opt) => inject({ dialect: 'mssql', tables, desc: desc(), opt })
+            let a = await run({ tables: ['t1'] })
+            assert.strictEqual(a.err, null, String(a.err && a.err.message))
+            assert.deepStrictEqual(Object.keys(a.text), ['t1'])
+            let b = await run({ skipTables: ['t2'] })
+            assert.strictEqual(b.err, null, String(b.err && b.err.message))
+            assert.deepStrictEqual(Object.keys(b.text), ['t1'])
+            for (let opt of [{ tables: ['t2'] }, { skipTables: ['t1'] }]) {
+                let c = await run(opt)
+                assert.ok(c.err instanceof AutoSequelize.FixedMsg, JSON.stringify(opt))
+                assert.strictEqual(c.err.message, MSG)
+            }
+        })
+    })
+
+
+    //U14 縮排(內部選項spaces、indentation; 公開介面恆為1個Tab): 由wsemi之rep組成
+    describe('U14 縮排選項', function() {
+        this.timeout(15000)
+
+        it('U14 模型文字之縮排: 預設1個Tab, indentation為Tab數, spaces為true時為空白數; typescript之表對應檔(db.tables.ts)亦同', async function() {
+            for (let [opt, unit] of [[{}, '\t'], [{ indentation: 2 }, '\t\t'], [{ spaces: true, indentation: 4 }, '    '], [{ spaces: 1, indentation: 1 }, '\t'], [{ indentation: 0 }, '']]) {
+                let r = await inject({ dialect: 'mysql', tables: ['t'], desc: { t: mk([['c', col('INT(11)')]]) }, opt })
+                assert.strictEqual(r.err, null, String(r.err && r.err.message))
+                let ls = r.text.t.split('\n')
+                assert.strictEqual(ls[3], unit + 'return sequelize.define(\'t\', {', JSON.stringify(opt))
+                assert.strictEqual(ls[4], unit + unit + '\'c\': {', JSON.stringify(opt))
+                assert.strictEqual(ls[5], unit + unit + unit + 'type: DataTypes.INTEGER(11),', JSON.stringify(opt))
+                assert.deepStrictEqual(ls.slice(-5), [unit + '}, {', unit + unit + 'tableName: \'t\'', unit + '});', '};', ''], JSON.stringify(opt))
+                let ts = tsHelper.model.generateTableModels(['t'], opt.spaces, opt.indentation === undefined ? 1 : opt.indentation, false, false).split('\n')
+                assert.ok(ts.includes(unit + 't:def.tModel;'), JSON.stringify(opt))
+                assert.ok(ts.includes(unit + 'const tables:ITables = {'), JSON.stringify(opt))
+            }
+        })
+
+        it('U14 indentation不是0以上之整數(內部選項之無效值): 以該錯誤結束(callback(err)), 不懸置, 不產生模型文字', async function() {
+            for (let indentation of [-1, 1.5, NaN, Infinity]) {
+                let r = await inject({ dialect: 'mysql', tables: ['t'], desc: { t: mk([['c', col('INT(11)')]]) }, opt: { indentation } })
+                assert.ok(r.err instanceof Error, String(indentation))
+                assert.strictEqual(r.text, undefined)
+            }
         })
     })
 })

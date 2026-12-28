@@ -399,15 +399,20 @@ describe('api-modelfile (R12 外來文字寫入模型檔: sqlite實檔 × 危險
         it('T7 多張表中有無效者: 整批不寫(含合法者), 訊息只有序號與筆數, 不含表名', async function() {
             let g = await gen(sub('t7c'), ['CREATE TABLE good1 (id INTEGER PRIMARY KEY)', 'CREATE TABLE "a/b" (id INTEGER PRIMARY KEY)', 'CREATE TABLE good2 (id INTEGER PRIMARY KEY)'])
             assert.strictEqual(g.state, 'rejected')
-            assert.match(g.rej, /^invalid table name: not usable as a file name \(1 of 3 tables, first at index [0-2]\), no model file written$/)
+            //序號為表名依字碼次序排列後之位置(R18): a/b、good1、good2
+            assert.strictEqual(g.rej, 'invalid table name: not usable as a file name (1 of 3 tables, first at index 0), no model file written')
             assert.ok(!g.rej.includes('a/b'))
             assert.deepStrictEqual(g.files, [])
             assert.ok(!fs.existsSync(g.md))
 
             let g2 = await gen(sub('t7c2'), ['CREATE TABLE "a/b" (id INTEGER PRIMARY KEY)', 'CREATE TABLE ".." (id INTEGER PRIMARY KEY)', 'CREATE TABLE ok1 (id INTEGER PRIMARY KEY)'])
             assert.strictEqual(g2.state, 'rejected')
-            assert.match(g2.rej, /\(2 of 3 tables, first at index [0-2]\)/)
+            assert.match(g2.rej, /\(2 of 3 tables, first at index 0\)/)
             assert.ok(!fs.existsSync(g2.md))
+
+            let g3 = await gen(sub('t7c3'), ['CREATE TABLE "z/b" (id INTEGER PRIMARY KEY)', 'CREATE TABLE ok2 (id INTEGER PRIMARY KEY)', 'CREATE TABLE ok1 (id INTEGER PRIMARY KEY)'])
+            assert.strictEqual(g3.state, 'rejected')
+            assert.match(g3.rej, /\(1 of 3 tables, first at index 2\)/)
         })
 
         it('T7 directory為空(不寫檔): 不做檔名檢查, 回傳tables含無法作為檔名之表名', async function() {

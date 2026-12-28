@@ -19,8 +19,8 @@ const PINS = {
         allow: { 'spaces': 59, 'self.options.indentation': 1, 'attr': 3, 'val_text': 1, 'enumLit': 1, 'val': 1, 'out.trim().replace(/,+$/, \'\')': 1, 'value': 1, 'bad': 1, 'tables.length': 1, 'first': 1 },
         known: { 'tableName': 1, 'tsHelper.def.getMemberDefinition(spaces, fieldName, tsVal, tsAllowNull)': 1, 'tsHelper.def.getTableDefinition(tsTableDef, tableName)': 1 },
         wrapped: 17,
-        //join為path.join(3處), replace為4處(defaultVal之()去除、mssql N字面值與sqlite字面值之單引號還原、out之尾端逗號), String為布林之字串化(1處)
-        counts: { join: 3, concat: 0, replace: 4, raw: 0, spread: 0, stringCall: 1 },
+        //join為path.join(3處), replace為4處(defaultVal之()去除、mssql N字面值與sqlite字面值之單引號還原、out之尾端逗號), String為布林之字串化(1處)與setOwnKey之鍵(表名2處、外鍵來源欄1處; 為物件之鍵, 不是串接)
+        counts: { join: 3, concat: 0, replace: 4, raw: 0, spread: 0, stringCall: 4 },
         allowList: ['spaces', 'self.options.indentation', 'attr', 'val_text', 'enumLit', 'val', 'out.trim().replace(/,+$/, \'\')', 'value', 'bad', 'tables.length', 'first'],
         knownList: ['tableName', 'tsHelper.def.getMemberDefinition(spaces, fieldName, tsVal, tsAllowNull)', 'tsHelper.def.getTableDefinition(tsTableDef, tableName)'],
     },

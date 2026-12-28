@@ -108,6 +108,7 @@ describe('R8 站點全集(R-DIAG-01)', function() {
             'pm.reject(\'need dialect\')',
             'pm.reject(\'need port\')',
             'pm.reject(\'invalid opt.storage: must not contain a NUL character\')',
+            'pm.reject(\'invalid opt.database: must not contain a NUL character\')',
             'pm.reject(\'invalid opt.directory: must be a string\')',
             'pm.reject(\'invalid opt.directory: must be a string\')',
             'pm.reject(\'invalid opt.directory: must not contain a NUL character\')',

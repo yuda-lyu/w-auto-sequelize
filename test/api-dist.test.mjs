@@ -12,6 +12,7 @@ import { DANGER } from './tools/dangerStrs.mjs'
 //字串字面值之跳脫規則取自wsemi之cvJsStr、cvJsKey(ESM檔), src/js-str.js為CommonJS, 以require取其default; 經rollup之commonjs外掛內嵌至UMD後,
 //該require之回傳形狀若與Node不同(例如外掛攤平default), 函式會取不到而於首次使用時拋錯, 只跑src之測試看不出, 故以本檔實際建置並載入dist驗證
 //作法: 以toolg/gDistRollup.mjs原檔之設定只換輸出夾, 由目前src建置至test/_tmp/api-dist/dist(不寫repo之dist), 以子行程於專案根目錄執行(同發布時之cwd)
+//另以package.json之main所指之檔(已建置之入口, 使用端實際載入者)對sqlite實檔做一次最小之實跑
 //兩種輸入: ①sqlite實檔(危險字串之欄名、預設值、外鍵目標、表名; 含__proto__) ②孤立代理(sqlite不能存, 以SQLiteQueryInterface原型注入描述, 測後還原)
 
 
@@ -114,6 +115,30 @@ describe('api-dist (R12 經main使用之dist)', function() {
         let code = fs.readFileSync(fpBundle, 'utf8')
         assert.ok(code.length > 0)
         assert.strictEqual(code.indexOf('Could not dynamically require'), -1)
+    })
+
+    it('package.json之main(已建置之入口): 可載入為函式, 對一張表之sqlite實檔resolve, 寫出之模型檔可載入且表名與欄名正確', async function() {
+        let fpMain = path.resolve(JSON.parse(fs.readFileSync('./package.json', 'utf8')).main)
+        let m = createRequire(import.meta.url)(fpMain)
+        let fn = typeof m === 'function' ? m : m.default
+        assert.strictEqual(typeof fn, 'function')
+
+        let md = path.resolve(fd, 'main')
+        fs.mkdirSync(md, { recursive: true })
+        let db = path.join(md, 'a.sqlite')
+        await exec(db, ['CREATE TABLE t (id INTEGER PRIMARY KEY, name VARCHAR(20))'])
+        let directory = path.join(md, 'models')
+        let r = await fn({ database: db, username: 'u', password: 'p', dialect: 'sqlite', port: 1, storage: db, directory })
+        assert.deepStrictEqual(Object.keys(r).sort(), ['foreignKeys', 'tables'])
+        assert.deepStrictEqual(Object.keys(r.tables), ['t'])
+        assert.deepStrictEqual(Object.keys(r.tables.t), ['id', 'name'])
+        assert.deepStrictEqual(fs.readdirSync(directory), ['t.js'])
+        let mt = loadModel(fs.readFileSync(path.join(directory, 't.js'), 'utf8'))
+        assert.ok(mt.ok, String(mt.err && mt.err.message))
+        assert.strictEqual(mt.name, 't')
+        assert.strictEqual(mt.opts.tableName, 't')
+        assert.strictEqual(mt.attrs.id.primaryKey, true)
+        assert.strictEqual(mt.attrs.name.type, 'DataTypes.STRING(20)')
     })
 
     it('sqlite實檔: 危險字串之欄名、預設值與外鍵目標、表名(含__proto__)經dist與經src產出之模型檔逐位元組相同, 且vm載入後與原文逐字相同', async function() {

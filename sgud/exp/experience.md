@@ -2,6 +2,15 @@
 
 本檔為執行工作時特有之累積經驗,留給後續之嘗試、執行與判斷,由agent自行編列、擴充與維護.過長時抽出舊者為`experience_<年月日>.md`,並於本檔註明何時抽出.
 
+## as1752(2026-12-29):主鍵兼外鍵、寫檔結算、結果次序(R9、R13、R15~R18)
+
+- **外審與派工之前提先以已安裝之原始碼查證**:①「mysql小寫`enum(…)`不進ENUM分支」不成立,sequelize之`describeTable`已把開頭之`enum`轉為`ENUM`(`lib/dialects/mysql/query.js`、`mariadb/query.js`),改以原始列餵假驅動之案守住;②「postgres會列出跨schema之同名表」不成立,其`showTablesQuery`只列一個schema,只有mssql之清單含全部schema.查清單範圍看各方言`query-generator.js`之`showTablesQuery`.
+- **看似多餘之判斷先查它擋什麼**:主鍵原以「外鍵查詢結果中有主鍵約束之列」判斷,sqlite之查詢沒有此欄而漏寫.直接改成只看欄位描述,會使mysql沒有主鍵之表把第一個不可空之唯一鍵寫成主鍵(`SHOW FULL COLUMNS`之`Key`亦為`PRI`).以旗標`listsPrimaryKey`區分「查詢結果逐欄列出主鍵約束」之方言,兩種情形各有一案.
+- **取代`fs.writeFile`等全域函數之測試,等待條件須有時限並拋錯**:以「條件成立才往下」之迴圈等待,對修前版永不成立時,該案雖由mocha逾時判紅,函數本身仍停在迴圈內,`finally`不執行而替身未還原,其後之測試檔跟著變紅或卡住(本輪首次取修前紅即因此多出3個假紅).迴圈加短於案逾時之時限,逾時拋錯使`finally`執行.
+- **sqlite之表名不分大小寫**:驗字碼次序之夾具不能同時建`B`與`b`,第二個`create table`失敗;改用不同字母.
+- **sqlite外鍵省略目標欄時,`PRAGMA foreign_key_list`之`to`為null**,其意為父表主鍵,須以`PRAGMA table_info`之`pk`次序(不是欄位次序)補;欄數不符或父表無主鍵者sqlite本身亦視為無效外鍵(寫入時報`foreign key mismatch`),不補.
+- **以共用函數取代自寫迴圈前先比無效輸入**:wsemi之`rep(c, n)`只收0以上之整數,自寫之縮排迴圈對負數、`NaN`得空字串、對小數進位、對`Infinity`不結束;`setOwnKey`之鍵只收字串,外鍵查詢之來源欄可為null,須先`String()`.拋錯之位置亦須在try內,否則成為未處理之拒絕而promise懸置.
+
 ## as1401(2026-12-20):mariadb之表清單元素為物件(R15)
 
 - **靜默成功之缺陷要看產物本身**:mariadb之清單元素`{ tableName, schema }`未取名時,真實sequelize之`describeTable`照收物件(`supports.schemas`),各表寫到同一個`[object Object].js`、外鍵查詢查無、promise仍resolve;只看有無錯誤看不出來.

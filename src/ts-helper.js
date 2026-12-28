@@ -4,6 +4,7 @@
 //let Sequelize = require('sequelize')
 //let _ = Sequelize.Utils._;
 let _ = require('lodash')
+let rep = require('wsemi/src/rep.mjs').default
 
 function getModelFileStart(indentation, spaces, tableName) {
     let fileStart = '/* jshint indent: ' + indentation + ' */\n'
@@ -17,10 +18,7 @@ function getModelFileStart(indentation, spaces, tableName) {
 }
 
 function generateTableModels(tableNames, isSpaces, indentation, isCamelCase, isCamelCaseForFile) {
-    let spaces = ''
-    for (let i = 0; i < indentation; ++i) {
-        spaces += (isSpaces === true ? ' ' : '\t')
-    }
+    let spaces = rep(isSpaces === true ? ' ' : '\t', indentation)
 
     return generateImports() + generateInterface() + generateTableMapper()
 
