@@ -12,24 +12,25 @@ let read = (f) => fs.readFileSync(path.resolve(f), 'utf8')
 
 //PINS, 各檔之審查結果
 //allow: 已審查為非外來值之運算式(原文 → 出現筆數): spaces為縮排(由indentation選項與空白或Tab組成)、attr為屬性名常數(其前有attr === '...'之判斷)、val_text與enumLit與val為經包裝函數產出之運算式文字、
+//       numFlags為固定文字(.UNSIGNED、.ZEROFILL)、fd.type與r.numeric_precision與r.numeric_scale組成回傳之型別文字(如NUMERIC(10,2); 寫入模型檔時仍經renderType, 只取數字)、
 //       value為經jsStr或布林字串化之值、bad與tables.length與first為固定訊息內之整數、self.options.indentation為呼叫端選項(整數, 不是資料庫內之文字)
 //known: 含外來值但屬範圍外(typescript選項, WAutoSequelize未開放, 經公開介面無法觸及; 見rulebook R12〈範圍外〉)
 const PINS = {
     'src/auto-sequelize.js': {
-        allow: { 'spaces': 59, 'self.options.indentation': 1, 'attr': 3, 'val_text': 1, 'enumLit': 1, 'val': 1, 'out.trim().replace(/,+$/, \'\')': 1, 'value': 1, 'bad': 1, 'tables.length': 1, 'first': 1 },
+        allow: { 'spaces': 77, 'numFlags(_attr)': 2, 'fd.type': 1, 'r.numeric_precision': 1, 'r.numeric_scale': 1, 'self.options.indentation': 1, 'attr': 3, 'val_text': 1, 'enumLit': 1, 'val': 1, 'buf.trimEnd().replace(/,+$/, \'\')': 1, 'value': 1, 'bad': 1, 'tables.length': 1, 'first': 1 },
         known: { 'tableName': 1, 'tsHelper.def.getMemberDefinition(spaces, fieldName, tsVal, tsAllowNull)': 1, 'tsHelper.def.getTableDefinition(tsTableDef, tableName)': 1 },
-        wrapped: 17,
-        //join為path.join(3處), replace為4處(defaultVal之()去除、mssql N字面值與sqlite字面值之單引號還原、out之尾端逗號), String為布林之字串化(1處)與setOwnKey之鍵(表名2處、外鍵來源欄1處; 為物件之鍵, 不是串接)
-        counts: { join: 3, concat: 0, replace: 4, raw: 0, spread: 0, stringCall: 4 },
-        allowList: ['spaces', 'self.options.indentation', 'attr', 'val_text', 'enumLit', 'val', 'out.trim().replace(/,+$/, \'\')', 'value', 'bad', 'tables.length', 'first'],
+        wrapped: 20,
+        //join為path.join(3處), replace為6處(defaultVal之()去除、mssql N字面值之單引號還原、sqlite三種引號之還原、buf之尾端逗號), String為布林之字串化(1處)與setOwnKey之鍵(表名2處、外鍵來源欄1處; 為物件之鍵, 不是串接)
+        counts: { join: 3, concat: 0, replace: 6, raw: 0, spread: 0, stringCall: 4 },
+        allowList: ['spaces', 'numFlags(_attr)', 'fd.type', 'r.numeric_precision', 'r.numeric_scale', 'self.options.indentation', 'attr', 'val_text', 'enumLit', 'val', 'buf.trimEnd().replace(/,+$/, \'\')', 'value', 'bad', 'tables.length', 'first'],
         knownList: ['tableName', 'tsHelper.def.getMemberDefinition(spaces, fieldName, tsVal, tsAllowNull)', 'tsHelper.def.getTableDefinition(tsTableDef, tableName)'],
     },
     'src/dialects.js': {
-        //跳脫函數本體(quoteSqlite、escPg、escMssql)內之s.replace(...): 為跳脫之實作
-        allowPredicate: (t) => /^s\.replace\(/.test(t),
-        allow: { 's.replace(/"/g, \'""\')': 1, 's.replace(/\\\\/g, \'\\\\\\\\\').replace(/\'/g, \'\\\'\\\'\')': 1, 's.replace(/\'/g, \'\\\'\\\'\')': 2 },
+        //跳脫函數本體(quoteSqlite、escPg、escMssql)內之s.replace(...): 為跳脫之實作; PRECISION_SQL: 固定之查詢文字(常數)
+        allowPredicate: (t) => /^s\.replace\(/.test(t) || t === 'PRECISION_SQL',
+        allow: { 'PRECISION_SQL': 2, 's.replace(/"/g, \'""\')': 1, 's.replace(/\\\\/g, \'\\\\\\\\\').replace(/\'/g, \'\\\'\\\'\')': 1, 's.replace(/\'/g, \'\\\'\\\'\')': 2 },
         known: {},
-        wrapped: 6,
+        wrapped: 13,
         counts: { join: 0, concat: 0, replace: 5, raw: 0, spread: 0, stringCall: 4 },
     },
     'src/ts-helper.js': {

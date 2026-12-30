@@ -265,7 +265,7 @@ describe('api-modelfile (R12 外來文字寫入模型檔: sqlite實檔 × 危險
             let m = loadModel(r.text.o)
             chk(m, '一般型別')
             let t = Object.fromEntries(m.keys.map((k) => [k, own(m.attrs, k).type]))
-            assert.deepStrictEqual(t, { a: 'DataTypes.INTEGER', b: 'DataTypes.STRING(20)', c: 'DataTypes.TEXT', d: 'DataTypes.DATE', e: 'DataTypes.BOOLEAN', f: 'DataTypes.FLOAT', g: 'DataTypes.DECIMAL', h: 'DataTypes.BIGINT', i: 'DataTypes.DATEONLY' })
+            assert.deepStrictEqual(t, { a: 'DataTypes.INTEGER', b: 'DataTypes.STRING(20)', c: 'DataTypes.TEXT', d: 'DataTypes.DATE', e: 'DataTypes.BOOLEAN', f: 'DataTypes.FLOAT', g: 'DataTypes.DECIMAL(10,2)', h: 'DataTypes.BIGINT', i: 'DataTypes.DATEONLY' })
         })
     })
 

@@ -8,14 +8,13 @@ import dialects from '../src/dialects.js'
 import tsHelper from '../src/ts-helper.js'
 import { loadModel } from './tools/modelVm.mjs'
 import { DANGER } from './tools/dangerStrs.mjs'
+import { hasOwn, own, mk, col, inject } from './tools/injectDesc.mjs'
 
 
 //rulebook R12: 其餘方言(mysql、mariadb、postgres、mssql)之外來文字寫入模型檔與SQL; 不需驅動與資料庫:
-//以sqlite實例覆寫dialect、queryInterface.describeTable與showAllTables、query(同api-reject之R10), 回傳各方言describeTable之形狀;
+//以注入之描述與查詢結果跑各方言(見tools/injectDesc.mjs), 回傳各方言describeTable之形狀;
 //SQL字串逐字斷言(各方言之跳脫規則), 模型檔以vm載入並斷言內容與輸入逐字相同、未設定全域
 
-let hasOwn = (o, k) => Object.prototype.hasOwnProperty.call(o, k)
-let own = (o, k) => (hasOwn(o, k) ? o[k] : undefined)
 let ALL = DANGER.map(([, s]) => s)
 
 //RAW, 模型檔內不得出現之原始字元(資料帶入之控制字元、行終止字元、雙向控制字元; 結構用之換行與Tab除外)
@@ -24,42 +23,6 @@ let RAW = /[\u{0}-\u{8}\u{b}-\u{1f}\u{7f}-\u{9f}\u{2028}\u{2029}\u{202a}-\u{202e
 
 //其他無法存入sqlite、僅能由注入之describeTable給出之文字: NUL與單獨之代理字元
 let EXTRA = ['a\u{0}b', 'a\u{0}', 'a\u{d800}b', 'a\u{dc00}', '\u{d83d}', 'a\u{1f600}b']
-
-
-//mk, 以第三方describeTable之累積方式(o[k]=v)組出欄位物件: k為__proto__者設定原型而非自有屬性
-function mk(entries) {
-    let o = {}
-    for (let [k, v] of entries) {
-        o[k] = v
-    }
-    return o
-}
-
-
-//col, 一個欄位描述(各方言describeTable之共同形狀)
-function col(type, extra = {}) {
-    return { type, allowNull: true, defaultValue: null, primaryKey: false, ...extra }
-}
-
-
-//inject, 以注入之回傳值跑AutoSequelize.run(directory為空, 回傳各表文字): 回傳{ err, text, tables, foreignKeys, sqls }
-//tables: showAllTables之回傳(mssql為[{ tableName }]); desc: 表名 → describeTable之回傳; onQuery(sql): 外鍵與建表清單查詢之回傳值
-function inject({ dialect, tables, desc, onQuery = () => [], opt = {}, db = 'db1' }) {
-    let seq = new Sequelize({ dialect: 'sqlite', storage: ':memory:', logging: false })
-    seq.options.dialect = dialect
-    seq.config.database = db
-    let auto = new AutoSequelize(seq, null, null, { dialect, directory: '', ...opt }, () => {}, null)
-    let sqls = []
-    auto.queryInterface.showAllTables = () => Promise.resolve(tables)
-    auto.queryInterface.describeTable = (t) => Promise.resolve(desc instanceof Map ? desc.get(t) : own(desc, t))
-    seq.query = (sql) => {
-        sqls.push(sql)
-        return Promise.resolve(onQuery(sql))
-    }
-    return new Promise((resolve) => {
-        auto.run((err, text) => resolve({ err: err || null, text, tables: auto.tables, foreignKeys: auto.foreignKeys, sqls }))
-    })
-}
 
 
 //one, 單一表t之單一欄c注入並載入模型檔
@@ -445,7 +408,7 @@ describe('unit-modelfile (R12 其餘方言: 描述表之注入與SQL逐字)', fu
                 ['使用者', '\'使用者\''],
             ]) {
                 let sql = await fkSql('postgres', t, 'db1')
-                assert.ok(sql.endsWith(`WHERE o.conrelid = (SELECT oid FROM pg_class WHERE relname = ${e} LIMIT 1)`), `${JSON.stringify(t)}: ${JSON.stringify(sql.slice(-80))}`)
+                assert.ok(sql.endsWith(`WHERE o.conrelid = (SELECT t.oid FROM pg_class t INNER JOIN pg_namespace n ON n.oid = t.relnamespace WHERE n.nspname = 'public' AND t.relname = ${e})`), `${JSON.stringify(t)}: ${JSON.stringify(sql.slice(-80))}`)
             }
         })
 
@@ -476,7 +439,7 @@ describe('unit-modelfile (R12 其餘方言: 描述表之注入與SQL逐字)', fu
                 ['a\u{1f600}b', 'N\'a\u{1f600}b\''],
             ]) {
                 let sql = await fkSql('mssql', t, 'db1')
-                assert.ok(sql.endsWith(`WHERE ccu.table_name = ${e}`), `${JSON.stringify(t)}: ${JSON.stringify(sql.slice(-60))}`)
+                assert.ok(sql.endsWith(`WHERE ccu.TABLE_SCHEMA = 'dbo' AND ccu.TABLE_NAME = ${e}`), `${JSON.stringify(t)}: ${JSON.stringify(sql.slice(-60))}`)
             }
         })
 
@@ -494,8 +457,8 @@ describe('unit-modelfile (R12 其餘方言: 描述表之注入與SQL逐字)', fu
             assert.strictEqual(dialects.sqlite.getForeignKeysQuery(5, 'db1'), 'PRAGMA foreign_key_list("5");')
             assert.strictEqual(dialects.sqlite.getForeignKeysQuery(true, 'db1'), 'PRAGMA foreign_key_list(true);')
             assert.match(dialects.mysql.getForeignKeysQuery(5, 6), /K\.TABLE_NAME = '5'\s+AND K\.CONSTRAINT_SCHEMA = '6';$/)
-            assert.ok(dialects.postgres.getForeignKeysQuery(5, 'db1').endsWith('relname = \'5\' LIMIT 1)'))
-            assert.ok(dialects.mssql.getForeignKeysQuery(5, 'db1').endsWith('ccu.table_name = \'5\''))
+            assert.ok(dialects.postgres.getForeignKeysQuery(5, 6).endsWith('n.nspname = \'6\' AND t.relname = \'5\')'))
+            assert.ok(dialects.mssql.getForeignKeysQuery(5, 6).endsWith('ccu.TABLE_SCHEMA = \'6\' AND ccu.TABLE_NAME = \'5\''))
         })
     })
 

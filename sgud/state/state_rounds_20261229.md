@@ -2,6 +2,10 @@
 
 本檔自`state.md`之〈最近一次驗證〉逐字搬出(2026-12-29),為各輪當時之紀錄,只在需要某輪細節時查閱;現況以`state.md`為準.
 
+- 2026-12-29 as1752(外審發現之修正:R9、R13、R15~R18):全套`npm test`(`quiet-run --lock`)277案全綠(0 failing、0 pending);最終版測試對修前`src/`28案紅.
+- 逐項改回16項全殺;通用變異217個(206殺死,補案後8個轉殺,餘3個等價).
+- `compareOut`以修前`src/`對現行`src/`對拍338檔:相同246,改變92皆屬R16、R18之有意變更(鍵序32、少`references`字串列36、另多`primaryKey: true`12、typescript彙總檔之表次序12),其他0.
+- eslint:`src/WAutoSequelize.mjs`、`src/auto-sequelize.js`、`src/ts-helper.js`與`test/`0;`src/dialects.js`6個、`src/sql-string.js`4個為既有.`version`、`dist/`未動,未發布.
 - 2026-12-20 as1401(mariadb表清單取`tableName`,R15;型別判斷改用wsemi`isstr/isestr/isfun`):全套`npm test`(`quiet-run --lock`)連跑2次皆248案全綠(0 failing、0 pending);最終版測試對修前`src/`副本(`api-mariadb`、`unit-modelfile`、`api-diaglog-wire`三檔)3案紅(`api-mariadb`端到端案、U10之五方言案與`tables`/`skipTables`案);通用變異59個(43殺死、15存活、1逾時),補案後重跑15個全轉殺,餘1個等價;改動之src與test檔eslint 0;`compareOut`以修前`src/`對現行`src/`對拍338檔零差異;`version`、`dist/`未動,未發布.
 - 2026-12-19 as1379(callback於連線關閉完成後才呼叫,R14):全套`npm test`(`quiet-run --lock`)連跑2次皆241案全綠(0 failing、0 pending),另以`--no-parallel`、`UV_THREADPOOL_SIZE=8`跑一次241案全綠;`api-close`單檔連跑20次0失敗;修前`src/`對`api-close`(14案)10案紅;通用變異34個(32殺死、補案後1個轉殺、1個等價);改動檔eslint 0(`src/auto-sequelize.js`原有3個錯誤以附理由之disable註解處理);`version`、`dist/`未動,未發布.
 - 2026-12-15 js1238(`jsStr`、`jsKey`改為wsemi `cvJsStr`、`cvJsKey`之薄包裝;於鏡像施作後由主控套用至本庫,見規則帳本R12〈第1238項〉):全套`npm test`(`quiet-run --lock`)鏡像與本庫皆225案全綠(0 failing、0 pending;修前218案同為0 pending);修前`src/`對現行`src/`逐位元組對拍:函數層258,752案、四方言注入28案、sqlite實檔549案、既有`compareOut`338檔,唯一差異為`jsKey`對非字串先轉字串之1案(不可達路徑);UMD(重建之dist)與新舊`src`輸出逐位相同;植入3項差異皆被抓到;`rg -n "RE_ESC|NAMED" src/`為0;`version`、`dist/`、`docs/`不在本輪改動內(驗證用之dist另建於鏡像,不交付),未發布.

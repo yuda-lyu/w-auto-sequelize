@@ -244,7 +244,8 @@ describe('api-reject', function() {
             let auto = new AutoSequelize(seq, null, null, opt, (label, err) => logs.push([label, err]))
             let e = plainErr('pg schema list failed')
             let sqls = []
-            auto.dialect = { showTablesQuery: (s) => `SHOW TABLES IN ${s}` }
+            //defaultSchema為postgres方言物件必有之鍵, 建表清單以其判斷是否依schema查詢(R20), 替身須具備
+            auto.dialect = { defaultSchema: 'public', showTablesQuery: (s) => `SHOW TABLES IN ${s}` }
             seq.query = (sql) => {
                 sqls.push(sql)
                 return Promise.reject(e)

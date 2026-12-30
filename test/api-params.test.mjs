@@ -224,7 +224,7 @@ describe('api-params (R13 參數檢查: getOptReader、固定訊息、全為reje
         let reads = {}
         let opt = {}
         //logging給true(為false時其後之讀取不會被短路後之寫法觸發, 讀兩次測不到), funLog給函數(診斷輸出不寫console)
-        for (let [k, v] of Object.entries({ ...base(), host: 'localhost', logging: true, logDetail: false, funLog: () => {} })) {
+        for (let [k, v] of Object.entries({ ...base(), host: 'localhost', schema: 's1', logging: true, logDetail: false, funLog: () => {} })) {
             reads[k] = 0
             Object.defineProperty(opt, k, {
                 enumerable: true,

@@ -15,14 +15,12 @@ rollupFiles({
         'async': 'async',
         'fs': 'fs',
         'path': 'path',
-        'eslint': 'eslint',
     },
     external: [
         'sequelize',
         'async',
         'fs',
         'path',
-        'eslint',
     ],
 })
 

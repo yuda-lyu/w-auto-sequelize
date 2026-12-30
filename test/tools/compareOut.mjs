@@ -292,6 +292,10 @@ async function runCorpus(srcRoot, root) {
             auto.queryInterface.describeTable = (t) => Promise.resolve(JSON.parse(JSON.stringify(desc[t])))
             seq.query = (sql) => {
                 sqls.push(sql)
+                //小數欄之精度查詢(postgres、mssql): 只有名稱之小數型別皆為(10,2)
+                if (/numeric_precision/.test(sql)) {
+                    return Promise.resolve(Object.values(desc).flatMap((t) => Object.keys(t)).map((k) => ({ column_name: k, numeric_precision: 10, numeric_scale: 2 })))
+                }
                 return Promise.resolve(dialectFks(dialect, sql))
             }
             let res = await guarded((done) => {

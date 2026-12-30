@@ -301,13 +301,18 @@ describe('api-close (R14 callback於連線關閉完成後才呼叫)', function()
             assert.strictEqual(err, listError)
         })
 
-        it('C2 sqlite之開檔失敗(ConnectionError): 不等待close(), 立即呼叫callback(其close()永不完成)', async function() {
+        it('C2 sqlite之開檔失敗(ConnectionError): 不呼叫close()(其close()永不完成), 直接呼叫callback', async function() {
             let listError = new Sequelize.ConnectionError(new Error('SQLITE_CANTOPEN: unable to open database file'))
             let m = runManual(mkStubAuto({ mode: 'list', listError }))
-            await m.called
+            let closes = 0
+            m.called.then(() => {
+                closes++
+            })
             let [err] = await m.done
+            await turns(3)
             assert.strictEqual(err, listError)
             assert.strictEqual(m.seen.length, 1)
+            assert.strictEqual(closes, 0)
         })
 
     })
@@ -315,7 +320,7 @@ describe('api-close (R14 callback於連線關閉完成後才呼叫)', function()
 
     describe('C3 真實驅動之開檔失敗: 不懸置', function() {
 
-        it('C3 storage為資料夾(SQLITE_CANTOPEN): callback(SequelizeConnectionError)照常被呼叫, close()呼叫一次; 公開介面reject', async function() {
+        it('C3 storage為資料夾(SQLITE_CANTOPEN): callback(SequelizeConnectionError)照常被呼叫, 不呼叫close()(R14); 公開介面reject', async function() {
             let bad = path.join(dir, 'isdir')
             fs.mkdirSync(bad, { recursive: true })
             let auto = new AutoSequelize(bad, 'u', 'p', { dialect: 'sqlite', storage: bad, logging: false, directory: '' }, () => {}, (n) => isFileName(n))
@@ -327,7 +332,7 @@ describe('api-close (R14 callback於連線關閉完成後才呼叫)', function()
             }
             let err = await new Promise((resolve) => auto.run((e) => resolve(e)))
             assert.strictEqual(err.name, 'SequelizeConnectionError')
-            assert.strictEqual(closes, 1)
+            assert.strictEqual(closes, 0)
 
             let state = await was({ database: bad, username: 'u', password: 'p', dialect: 'sqlite', port: 1, storage: bad, directory: '' })
                 .then(() => 'resolved', (e) => e.name)

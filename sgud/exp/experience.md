@@ -2,6 +2,24 @@
 
 本檔為執行工作時特有之累積經驗,留給後續之嘗試、執行與判斷,由agent自行編列、擴充與維護.過長時抽出舊者為`experience_<年月日>.md`,並於本檔註明何時抽出.
 
+## as1862(2026-12-30):小數精度、多個 schema、預設值判讀、移除 eslint(R11、R14、R19~R21)
+
+- **sequelize 之 `describeTable` 回傳之型別,各方言詳略不同**:mysql、mariadb 給完整型別字串(`decimal(10,2) unsigned zerofill`),sqlite 給宣告原文,postgres、mssql 只給型別名而沒有精度.要寫出精度者須另查 `INFORMATION_SCHEMA.COLUMNS`,且以真實伺服器看過原始列才寫程式.
+- **PostgreSQL 12 起沒有 `pg_attrdef.adsrc`**:修前之外鍵查詢在 postgres 17 一律失敗(`column d.adsrc does not exist`),整批 reject.以替身測試與舊版伺服器都看不到;改用 `pg_get_expr(adbin, adrelid)`.改動系統目錄之查詢後,要在現行版伺服器實跑.
+- **postgres 之負小數位在 `INFORMATION_SCHEMA` 是大數**:`numeric(2,-3)` 之 `numeric_scale` 為 2045(11 位元之無號值),大於 1000 者減 2048 才是宣告值.
+- **「型別較精確」不一定對下游較好**:sqlite 裸 `NUMERIC` 若由 `DOUBLE` 改為 `DECIMAL`,下游以「未給小數位即 0 位」判讀者會拒收 `'0.05'`.改型別對照前,以下游之實際檢查函數試有代表性之值.
+- **斷言「不能用」之前先實跑**:型別為字串之欄(`MONEY` 等對照不到者)一度寫成「不能用於 sequelize」,實測純量可寫入與查詢,只有 `Date` 與陣列不會被轉換.
+- **mssql 多欄外鍵以 `sys.foreign_key_columns` 逐欄對應**:以 `KEY_COLUMN_USAGE` 之名稱相接會成笛卡兒積,目標為唯一索引(非約束)者又查無.另 sequelize 之 mssql 查詢產生器會刪去名稱內之單引號,以含單引號之名稱作夾具得不到預期結果.
+- **sqlite 開檔失敗之連線不呼叫 `close()`**:驅動永不回呼,只靠時限返回時,每次失敗留存約 5.5 KB(連同其 promise 與佇列);改為不呼叫後 2000 次平均 0.3 KB.量測前先以不同次數各跑一次,確認留存隨次數成長才算洩漏.
+- **每欄輸出以字串累加會隨欄數平方成長**:整張表共用一個字串時,2000 欄要 310 ms;改為每欄自己之緩衝後 27 ms.比對輸出雜湊確認內容不變.
+- **守門測試之站點筆數以掃描值為準,再人工逐筆核算**:先憑印象填數字,兩處都錯.規則帳本之盤點筆數亦同,寫入前實跑.
+- **逐項改回比通用變異快又有用**:44 項各自把一處改回修前寫法,於暫存之鏡像改檔(不動套件之`src`)、各只跑相關之測試檔,32 秒跑完,逐項看到轉紅之案名;通用變異留給想不到之改法.
+- **通用變異分兩段跑**:先以最快且最相關之測試檔跑全部,存活者再以完整測試檔重跑.一次就用全部測試檔時,判殺之案排在後面,每項要 14~18 秒;分段後約 2 秒.本輪首段漏殺之 16 項中,6 項是真缺口(公開介面之 `schema` 只測了 mssql、精度查詢之選項沒有斷言),7 項由首段未選入之既有測試判殺,3 項為等價.
+- **注入式替身收下但不檢查之引數就是缺口**:替身之 `query(sql)` 沒有記錄第二個引數,拿掉 `type: SELECT` 照樣全綠,而真實之 sequelize 會改回傳 `[列, 附帶資訊]`.替身之每個引數都要記錄,並至少有一案斷言.
+- **判斷式改讀另一個鍵時,先找整個換掉該物件之替身**:建表清單之分支由 `options.dialect === 'postgres'` 改讀方言物件之 `defaultSchema`,`api-reject` 以 `auto.dialect = { showTablesQuery }` 換掉整個方言物件,少了這個鍵,到全套才轉紅.規則帳本之測試清單原已載明改 `src/auto-sequelize.js` 者須跑 `api-reject`,本輪先單跑時漏列.先單跑之清單應照帳本逐檔列出,不憑記憶;改讀物件之新鍵前,以該物件名於 `test/` 搜尋賦值處(`.dialect = `),把所在之檔列入先單跑之清單.
+- **sequelize 建構時即載入驅動**:開發依賴沒有 `pg`,以 `dialect: 'postgres'` 建構即拋錯;不連線之案換掉連線管理器之 `_loadDialectModule`,只對 `pg` 回空物件.
+- **以隨機輸入證明等價時,看對照變異之差異次數**:線性同餘產生器之低位元週期極短,20 萬筆輸入中對照只有 233 次差異,換成 mulberry32 後為 3 萬餘次;對照差異偏少即表示輸入沒有變化,不能採信「0 差異」.
+
 ## as1752(2026-12-29):主鍵兼外鍵、寫檔結算、結果次序(R9、R13、R15~R18)
 
 - **外審與派工之前提先以已安裝之原始碼查證**:①「mysql小寫`enum(…)`不進ENUM分支」不成立,sequelize之`describeTable`已把開頭之`enum`轉為`ENUM`(`lib/dialects/mysql/query.js`、`mariadb/query.js`),改以原始列餵假驅動之案守住;②「postgres會列出跨schema之同名表」不成立,其`showTablesQuery`只列一個schema,只有mssql之清單含全部schema.查清單範圍看各方言`query-generator.js`之`showTablesQuery`.

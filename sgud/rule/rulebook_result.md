@@ -31,7 +31,7 @@
 
 ## R18 結果之次序
 
-**規則**:回傳之`tables`與`foreignKeys`,其表名依字碼次序(`Array.prototype.sort`之預設比較,大寫在小寫之前),與資料庫、建表次序及各查詢完成之先後無關;整數形狀之表名(如`10`)由JavaScript引擎依數值排在最前.各表內欄位之次序維持資料庫之次序.模型檔之寫出次序與`tables`相同,檔案內容不受次序影響.由`sortByName`於`build`結束時套用一次(失敗者不排,結果不交出).
+**規則**:回傳之`tables`與`foreignKeys`,其表名依字碼次序(`Array.prototype.sort`之預設比較,大寫在小寫之前),與資料庫、建表次序及各查詢完成之先後無關;整數形狀之表名(如`10`)由JavaScript引擎依數值排在最前.各表內欄位之次序為資料庫之次序,例外有二:欄名為整數形狀者同樣依數值排在最前;非sqlite之`__proto__`欄由`restoreProto`取回而排在最後(sqlite之此種表無法描述,整批reject).模型檔之寫出次序與`tables`相同,檔案內容不受次序影響.由`sortByName`於`build`結束時套用一次(失敗者不排,結果不交出).
 
 **盤點指令**:`Grep pattern: sortByName path: src/auto-sequelize.js`(4行:註解、定義、`tables`、`foreignKeys`).
 

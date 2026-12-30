@@ -44,6 +44,14 @@ function escMssql(v) {
 }
 
 
+//PRECISION_SQL, 一張表各欄之精度與小數位之查詢, 至schema之值為止(postgres與mssql共用; 兩者之describeTable只給NUMERIC、DECIMAL而不含精度):
+//檢視表與欄之名稱以大寫書寫(mssql之定序區分大小寫者只認大寫, postgres將未加引號者轉為小寫);
+//postgres 15起小數位可為-1000至1000, 其檢視表以11位元之無號數表示負值(-3為2045), 故大於1000者減2048還原(mssql至多38, 不受影響)
+const PRECISION_SQL = 'SELECT COLUMN_NAME AS column_name, NUMERIC_PRECISION AS numeric_precision, ' +
+    'CASE WHEN NUMERIC_SCALE > 1000 THEN NUMERIC_SCALE - 2048 ELSE NUMERIC_SCALE END AS numeric_scale ' +
+    'FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = '
+
+
 exports.sqlite = {
     /**
    * Generates an SQL query that returns all foreign keys of a table.
@@ -92,7 +100,7 @@ exports.mysql = {
       , C.COLUMN_KEY AS column_key \
       FROM INFORMATION_SCHEMA.KEY_COLUMN_USAGE AS K \
       LEFT JOIN INFORMATION_SCHEMA.COLUMNS AS C \
-        ON C.TABLE_NAME = K.TABLE_NAME AND C.COLUMN_NAME = K.COLUMN_NAME \
+        ON C.TABLE_SCHEMA = K.TABLE_SCHEMA AND C.TABLE_NAME = K.TABLE_NAME AND C.COLUMN_NAME = K.COLUMN_NAME \
       WHERE \
         K.TABLE_NAME = ' + escMysql(tableName) + ' \
         AND K.CONSTRAINT_SCHEMA = ' + escMysql(schemaName) + ';'
@@ -142,8 +150,12 @@ exports.mysql = {
 exports.mariadb = exports.mysql
 
 exports.postgres = {
+    //defaultSchema, 有此鍵者(postgres、mssql)為一個資料庫含多個schema之方言: 外鍵與精度查詢皆以schema加表名解析, 目標表在另一schema之外鍵連同schema寫出; 值為未給schema時之schema
+    defaultSchema: 'public',
     /**
    * Generates an SQL query that returns all foreign keys of a table.
+   *
+   * 自動編號欄之預設值以pg_get_expr取得: PostgreSQL 12起pg_attrdef已無adsrc欄, 查詢會失敗
    *
    * @param  {String} tableName  The name of the table.
    * @param  {String} schemaName The name of the schema.
@@ -159,12 +171,22 @@ exports.postgres = {
       f.relname AS target_table, \
       (SELECT a.attname FROM pg_attribute a WHERE a.attrelid = f.oid AND a.attnum = o.confkey[1] AND a.attisdropped = false) AS target_column, \
       o.contype, \
-      (SELECT d.adsrc AS extra FROM pg_catalog.pg_attribute a LEFT JOIN pg_catalog.pg_attrdef d ON (a.attrelid, a.attnum) = (d.adrelid,  d.adnum) \ WHERE NOT a.attisdropped AND a.attnum > 0 AND a.attrelid = o.conrelid AND a.attnum = o.conkey[1]\ LIMIT 1) \
+      (SELECT pg_catalog.pg_get_expr(d.adbin, d.adrelid) AS extra FROM pg_catalog.pg_attribute a LEFT JOIN pg_catalog.pg_attrdef d ON (a.attrelid, a.attnum) = (d.adrelid,  d.adnum) \ WHERE NOT a.attisdropped AND a.attnum > 0 AND a.attrelid = o.conrelid AND a.attnum = o.conkey[1]\ LIMIT 1) \
     FROM pg_constraint o \
     LEFT JOIN pg_class c ON c.oid = o.conrelid \
     LEFT JOIN pg_class f ON f.oid = o.confrelid \
     LEFT JOIN pg_class m ON m.oid = o.conrelid \
-    WHERE o.conrelid = (SELECT oid FROM pg_class WHERE relname = ' + escPg(tableName) + ' LIMIT 1)'
+    WHERE o.conrelid = (SELECT t.oid FROM pg_class t INNER JOIN pg_namespace n ON n.oid = t.relnamespace WHERE n.nspname = ' + escPg(schemaName) + ' AND t.relname = ' + escPg(tableName) + ')'
+    },
+    /**
+   * 一張表各欄之精度與小數位, 見PRECISION_SQL
+   *
+   * @param  {String} tableName  The name of the table.
+   * @param  {String} schemaName The name of the schema.
+   * @return {String}            The generated sql query.
+   */
+    getPrecisionQuery: function(tableName, schemaName) {
+        return PRECISION_SQL + escPg(schemaName) + ' AND TABLE_NAME = ' + escPg(tableName)
     },
     /**
    * Determines if record entry from the getForeignKeysQuery
@@ -223,8 +245,12 @@ exports.postgres = {
 exports.mssql = {
     //listsPrimaryKey, 見mysql
     listsPrimaryKey: true,
+    //defaultSchema, 見postgres(表清單已給各表之schema, 此為清單未給時之值)
+    defaultSchema: 'dbo',
     /**
    * Generates an SQL query that returns all foreign keys of a table.
+   *
+   * 外鍵之目標取自sys.foreign_key_columns: 多欄外鍵逐欄一一對應, 目標為唯一索引(不是約束)者亦可取得; 物件一律以schema加名稱解析(只給名稱者只找得到使用者之預設schema)
    *
    * @param  {String} tableName  The name of the table.
    * @param  {String} schemaName The name of the schema.
@@ -232,24 +258,44 @@ exports.mssql = {
    */
     getForeignKeysQuery: function (tableName, schemaName) {
         return 'SELECT \
-      ccu.table_name AS source_table, \
-      ccu.constraint_name AS constraint_name, \
-      ccu.column_name AS source_column, \
-      kcu.table_name AS target_table, \
-      kcu.column_name AS target_column, \
-      tc.constraint_type AS constraint_type, \
+      ccu.TABLE_SCHEMA AS source_schema, \
+      ccu.TABLE_NAME AS source_table, \
+      ccu.CONSTRAINT_NAME AS constraint_name, \
+      ccu.COLUMN_NAME AS source_column, \
+      OBJECT_SCHEMA_NAME(fkc.referenced_object_id) AS target_schema, \
+      OBJECT_NAME(fkc.referenced_object_id) AS target_table, \
+      COL_NAME(fkc.referenced_object_id, fkc.referenced_column_id) AS target_column, \
+      tc.CONSTRAINT_TYPE AS constraint_type, \
       c.is_identity AS is_identity \
     FROM INFORMATION_SCHEMA.TABLE_CONSTRAINTS tc \
     INNER JOIN INFORMATION_SCHEMA.CONSTRAINT_COLUMN_USAGE ccu \
-      ON ccu.CONSTRAINT_NAME = tc.CONSTRAINT_NAME \
-    LEFT JOIN INFORMATION_SCHEMA.REFERENTIAL_CONSTRAINTS rc \
-      ON ccu.CONSTRAINT_NAME = rc.CONSTRAINT_NAME \
-    LEFT JOIN INFORMATION_SCHEMA.KEY_COLUMN_USAGE kcu \
-      ON kcu.CONSTRAINT_NAME = rc.UNIQUE_CONSTRAINT_NAME AND tc.CONSTRAINT_TYPE = \'FOREIGN KEY\' \
-    INNER JOIN sys.COLUMNS c \
-      ON c.name = ccu.column_name \
-      AND c.object_id = OBJECT_ID(ccu.table_name) \
-    WHERE ccu.table_name = ' + escMssql(tableName)
+      ON ccu.CONSTRAINT_SCHEMA = tc.CONSTRAINT_SCHEMA AND ccu.CONSTRAINT_NAME = tc.CONSTRAINT_NAME \
+    INNER JOIN sys.columns c \
+      ON c.name = ccu.COLUMN_NAME \
+      AND c.object_id = OBJECT_ID(QUOTENAME(ccu.TABLE_SCHEMA) + \'.\' + QUOTENAME(ccu.TABLE_NAME)) \
+    LEFT JOIN sys.foreign_key_columns fkc \
+      ON fkc.constraint_object_id = OBJECT_ID(QUOTENAME(ccu.CONSTRAINT_SCHEMA) + \'.\' + QUOTENAME(ccu.CONSTRAINT_NAME)) \
+      AND fkc.parent_column_id = c.column_id \
+    WHERE ccu.TABLE_SCHEMA = ' + escMssql(schemaName) + ' AND ccu.TABLE_NAME = ' + escMssql(tableName)
+    },
+    /**
+   * 一張表各欄之精度與小數位, 見PRECISION_SQL
+   *
+   * @param  {String} tableName  The name of the table.
+   * @param  {String} schemaName The name of the schema.
+   * @return {String}            The generated sql query.
+   */
+    getPrecisionQuery: function (tableName, schemaName) {
+        return PRECISION_SQL + escMssql(schemaName) + ' AND TABLE_NAME = ' + escMssql(tableName)
+    },
+    /**
+   * 只列一個schema之表, 欄位同sequelize之表清單查詢(其結果由sequelize轉為{ tableName, schema })
+   *
+   * @param {String} schema The schema to list all tables from
+   * @return {String}
+   */
+    showTablesQuery: function (schema) {
+        return 'SELECT TABLE_NAME, TABLE_SCHEMA FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_TYPE = \'BASE TABLE\' AND TABLE_SCHEMA = ' + escMssql(schema) + ';'
     },
     /**
    * Determines if record entry from the getForeignKeysQuery

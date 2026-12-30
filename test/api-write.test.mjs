@@ -98,7 +98,7 @@ describe('api-write (R17 寫檔: 全部結束後才了結、同時寫檔之上�
         assert.deepStrictEqual(sizes, [true, 'dir', true, true, true])
     })
 
-    it('R17 eslint選項(內部選項)為true而某檔寫不出來: 以該檔之fs錯誤callback一次, 不進行格式化', async function() {
+    it('R17 給了已移除之eslint選項(內部選項)而某檔寫不出來: 視同沒有該選項, 以該檔之fs錯誤callback一次', async function() {
         let sub = path.join(dir, 'lint')
         let md = path.join(sub, 'models')
         fs.mkdirSync(path.join(md, 'b.js'), { recursive: true })

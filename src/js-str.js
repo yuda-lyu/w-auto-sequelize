@@ -81,10 +81,30 @@ function jsPlain(v) {
 }
 
 
-//jsLen, 型別字串內之長度括號(如'(11)'), 只取'(數字)'之形狀, 無者為''
+//trimZeros, 去除數字文字之前導零(以文字處理, 不經Number): 模型檔內之010為八進位(值為8), 於嚴格模式為語法錯誤; '0'與'00'皆為'0'
+function trimZeros(s) {
+    return s.replace(/^0+(?=\d)/, '')
+}
+
+
+//jsLen, 型別字串內之長度括號(如'(11)'), 只取'(數字)'之形狀並去除前導零, 無者為''
 function jsLen(attr) {
-    let m = /\(\d+\)/.exec(attr)
-    return m === null ? '' : m[0]
+    let m = /\((\d+)\)/.exec(attr)
+    return m === null ? '' : '(' + trimZeros(m[1]) + ')'
+}
+
+
+//jsDec, 小數型別字串內之精度與小數位(如'(10)'、'(10, 2)'、'(2, -3)'), 只取'(數字)'與'(數字,數字)'之形狀(括號內可有空白, 小數位可為負)並去除前導零, 無者為''
+function jsDec(attr) {
+    let m = /\(\s*(\d+)\s*(?:,\s*(-?)(\d+)\s*)?\)/.exec(attr)
+    if (m === null) {
+        return ''
+    }
+    if (m[3] === undefined) {
+        return '(' + trimZeros(m[1]) + ')'
+    }
+    let scale = trimZeros(m[3])
+    return '(' + trimZeros(m[1]) + ', ' + (scale === '0' ? '' : m[2]) + scale + ')'
 }
 
 
@@ -165,4 +185,4 @@ function parseEnum(type) {
 }
 
 
-module.exports = { jsStr, jsKey, jsProp, jsVal, jsEnum, jsPlain, jsLen, isFnDefault, parseEnum }
+module.exports = { jsStr, jsKey, jsProp, jsVal, jsEnum, jsPlain, jsLen, jsDec, isFnDefault, parseEnum }

@@ -6,7 +6,7 @@ import cvJsKey from 'wsemi/src/cvJsKey.mjs'
 import { DANGER } from './tools/dangerStrs.mjs'
 
 let require = createRequire(import.meta.url)
-let { jsStr, jsKey, jsProp, jsVal, jsEnum, jsPlain, jsLen, isFnDefault, parseEnum } = require('../src/js-str.js')
+let { jsStr, jsKey, jsProp, jsVal, jsEnum, jsPlain, jsLen, jsDec, isFnDefault, parseEnum } = require('../src/js-str.js')
 
 
 //rulebook R12: 寫入模型檔之外來文字之單一出口(src/js-str.js)之單元測試; 以vm求值字面值, 與原文逐字比對(往返)
@@ -211,6 +211,40 @@ describe('unit-jsstr (R12 src/js-str.js)', function() {
             assert.strictEqual(jsLen('varchar'), '')
             assert.strictEqual(jsLen('varchar(a)'), '')
             assert.strictEqual(jsLen('varchar(1);globalThis.X=1;(2)'), '(1)')
+        })
+
+        it('jsLen: 去除前導零(模型檔內之010為八進位); 全為零者為(0), 逾安全整數者逐字', function() {
+            assert.strictEqual(jsLen('varchar(010)'), '(10)')
+            assert.strictEqual(jsLen('varchar(0)'), '(0)')
+            assert.strictEqual(jsLen('varchar(00)'), '(0)')
+            assert.strictEqual(jsLen('varchar(100)'), '(100)')
+            assert.strictEqual(jsLen('varchar(0090071992547409931)'), '(90071992547409931)')
+        })
+
+        it('jsDec: 只取(數字)與(數字,數字)之括號(括號內可有空白, 小數位可為負), 去除前導零', function() {
+            for (let [s, e] of [
+                ['decimal(10,2)', '(10, 2)'],
+                ['decimal(5)', '(5)'],
+                ['numeric( 10 , 2 )', '(10, 2)'],
+                ['decimal(10,\t2)', '(10, 2)'],
+                ['numeric(010,02)', '(10, 2)'],
+                ['numeric(00,00)', '(0, 0)'],
+                ['numeric(18,0)', '(18, 0)'],
+                ['numeric(2,-3)', '(2, -3)'],
+                ['numeric(2,-03)', '(2, -3)'],
+                ['numeric(2,-0)', '(2, 0)'],
+                ['numeric(3,5)', '(3, 5)'],
+                ['numeric', ''],
+                ['numeric()', ''],
+                ['numeric(-2)', ''],
+                ['numeric(10.5)', ''],
+                ['numeric(10,2,3)', ''],
+                ['numeric(10,)', ''],
+                ['numeric(a,2)', ''],
+                ['decimal(1);globalThis.X=1;(2,3)', '(1)'],
+            ]) {
+                assert.strictEqual(jsDec(s), e, s)
+            }
         })
     })
 

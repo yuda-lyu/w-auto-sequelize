@@ -8,7 +8,7 @@ import { Linter } from 'eslint'
 
 
 //WRAPPERS, 核可之包裝(其回傳值內之外來文字已為字串字面值、識別字或跳脫後之SQL字面值)
-const WRAPPERS = ['jsStr', 'jsKey', 'jsProp', 'jsVal', 'jsEnum', 'jsPlain', 'jsLen', 'escMysql', 'escPg', 'escMssql', 'quoteSqlite', 'renderType', 'renderDefault']
+const WRAPPERS = ['jsStr', 'jsKey', 'jsProp', 'jsVal', 'jsEnum', 'jsPlain', 'jsLen', 'jsDec', 'escMysql', 'escPg', 'escMssql', 'quoteSqlite', 'renderType', 'renderDefault']
 //WRAPPER_MEMBERS, 以成員形式呼叫之包裝(原始碼文字)
 const WRAPPER_MEMBERS = ['dialects.sqlite.quoteIdent']
 

@@ -8,10 +8,8 @@ let dialects = require('./dialects')
 //let _ = Sequelize.Utils._;
 let _ = require('lodash')
 let tsHelper = require('./ts-helper')
-//let CLIEngine = require('eslint').CLIEngine
-let { ESLint } = require('eslint')
 //寫入模型檔之外來文字之單一出口(rulebook R12): 資料庫內之名稱、型別、預設值、註解、列舉值只是資料, 寫入模型檔之每一段外來文字一律經js-str之函數
-let { jsStr, jsKey, jsProp, jsVal, jsEnum, jsPlain, jsLen, isFnDefault, parseEnum } = require('./js-str')
+let { jsStr, jsKey, jsProp, jsVal, jsEnum, jsPlain, jsLen, jsDec, isFnDefault, parseEnum } = require('./js-str')
 //wsemi之函數(ESM之default匯出, 取法同js-str.js)
 let isstr = require('wsemi/src/isstr.mjs').default
 let isfun = require('wsemi/src/isfun.mjs').default
@@ -46,20 +44,18 @@ function sortByName(obj) {
 
 //closeQuiet, 關閉連線, 回傳於關閉結束後才完成且永不拒絕之promise: 呼叫端等它完成才callback, 使callback時sqlite之資料庫檔已不被本套件持有;
 //關閉之失敗(同步拋出或其promise被拒絕)不改變已確定之結果(成功之模型文字或先發生之錯誤), 亦不得成為未處理之拒絕而使行程終止.
-//err為本次執行之失敗(若有): sqlite開檔失敗(Sequelize.ConnectionError)者沒有已開啟之檔案, 而sqlite3對開檔失敗之連線呼叫close()永不回呼(其promise永不完成), 故不等待
+//err為本次執行之失敗(若有): sqlite開檔失敗(Sequelize.ConnectionError)者沒有已開啟之檔案, 而sqlite3對開檔失敗之連線呼叫close()永不回呼(其promise永不完成, 所持有之物件亦不釋放), 故不呼叫
 function closeQuiet(sequelize, err) {
-    let closed
-    try {
-        closed = Promise.resolve(sequelize.close()).then(_.noop, _.noop)
-    }
-    catch (e) {
-        //關閉失敗不影響結果
-        closed = Promise.resolve()
-    }
     if (sequelize.options.dialect === 'sqlite' && err instanceof Sequelize.ConnectionError) {
         return Promise.resolve()
     }
-    return closed
+    try {
+        return Promise.resolve(sequelize.close()).then(_.noop, _.noop)
+    }
+    catch (e) {
+        //關閉失敗不影響結果
+        return Promise.resolve()
+    }
 }
 
 
@@ -84,37 +80,67 @@ function restoreProto(fields) {
 
 
 //tableNameOf, 建表清單之元素: mariadb與mssql之showAllTables回{ tableName, schema }物件(其餘方言回表名字串), 物件取其tableName, 其餘原樣;
-//schema不保留: mariadb之清單查詢限定於config.database一個schema, 無同名表可區分; mssql之清單不分schema, 有同名表者由processTablesCore拒絕(見規則帳本R15)
+//schema只用於該表之外鍵與精度查詢(見schemaOf), 不併入表名: mariadb之清單查詢限定於config.database一個schema, 無同名表可區分; mssql未給opt.schema時之清單不分schema, 有同名表者由processTablesCore拒絕(見規則帳本R15)
 function tableNameOf(t) {
     return _.has(t, 'tableName') ? t.tableName : t
 }
 
 
-//DATE_LITERALS, 日期型別下以sequelize.literal寫出之預設值(不分大小寫)
+//DATE_LITERALS, 日期與時間型別下以sequelize.literal寫出之預設值(不分大小寫)
 let DATE_LITERALS = ['current_timestamp', 'current_date', 'current_time', 'localtime', 'localtimestamp']
+
+//RE_DATE_TYPE, 日期與時間型別(date、datetime、time、timetz、timestamp等, 以及smalldatetime)
+let RE_DATE_TYPE = /^(date|time|smalldatetime)/
+
+
+//isDateLiteral, 預設值是否為日期與時間之固定關鍵字: 外層至多一層括號, 其餘形狀(轉型、函數、精度)為否
+function isDateLiteral(s) {
+    let m = /^\((.*)\)$/.exec(s)
+    return _.includes(DATE_LITERALS, (m === null ? s : m[1]).toLowerCase())
+}
+
 
 //RE_MSSQL_N, mssql之N'...'字串字面值(單引號以''表示)
 let RE_MSSQL_N = /^N'((?:[^']|'')*)'$/
 
-//RE_SQLITE_QUOTED, sqlite之'...'字串字面值(單引號以''表示)
-let RE_SQLITE_QUOTED = /^'((?:[^']|'')*)'$/
+//RE_SQLITE_QUOTED, sqlite之預設值原文中實際值為其內容者: '...'、"..."、`...`(引號加倍表示一個)與[...]; 後三者於sqlite為識別字之寫法, 作為預設值時亦為文字
+let RE_SQLITE_QUOTED = /^(?:'((?:[^']|'')*)'|"((?:[^"]|"")*)"|`((?:[^`]|``)*)`|\[([^\]]*)\])$/
+
+//RE_SQLITE_LOCAL, sqlite沒有localtime、localtimestamp這兩個關鍵字, 作為預設值時為文字
+let RE_SQLITE_LOCAL = /^(localtime|localtimestamp)$/i
 
 
-//TEXT_DEFAULTS, 已確知為字串(而非函數呼叫或關鍵字)之預設值所屬欄位描述物件: sqlite之describeTable只給去除引號後之文字, 無法分辨預設值'x()'(字串)與x()(函數呼叫),
-//由fixSqliteDefaults依PRAGMA table_info之原文(為'...'字串字面值者)標記; 其餘方言之描述資訊本身不含此分辨, 依形狀判斷(識別字加()為函數呼叫)
+//sqliteText, sqlite之預設值原文為文字者回傳其內容, 不是文字(數字、關鍵字、運算式)者回傳null
+function sqliteText(o) {
+    let m = RE_SQLITE_QUOTED.exec(o)
+    if (m === null) {
+        return RE_SQLITE_LOCAL.test(o) ? o : null
+    }
+    if (m[1] !== undefined) {
+        return m[1].replace(/''/g, '\'')
+    }
+    if (m[2] !== undefined) {
+        return m[2].replace(/""/g, '"')
+    }
+    return m[3] !== undefined ? m[3].replace(/``/g, '`') : m[4]
+}
+
+
+//TEXT_DEFAULTS, 已確知為字串(而非函數呼叫或關鍵字)之預設值所屬欄位描述物件: sqlite之describeTable只給去除單引號後之文字, 無法分辨預設值'x()'(字串)與x()(函數呼叫),
+//由fixSqliteDefaults依PRAGMA table_info之原文(見sqliteText)標記; 其餘方言之描述資訊本身不含此分辨, 依形狀判斷(識別字加()為函數呼叫)
 let TEXT_DEFAULTS = new WeakSet()
 
 
 //renderDefault, 預設值之寫法: 回傳寫入模型檔之運算式文字, 回傳null者不寫出該屬性;
-//呼叫式(sequelize.fn)與日期關鍵字(sequelize.literal)由本函數依預設值之形狀決定(識別字加()、日期型別之固定關鍵字), 其餘一律為字串字面值(jsStr), 預設值之內容永遠不會成為程式碼; isText為true者(已確知為字串)一律為字串
+//呼叫式(sequelize.fn)與日期關鍵字(sequelize.literal)由本函數依預設值之形狀決定(識別字加()、日期與時間型別之固定關鍵字), 其餘一律為字串字面值(jsStr), 預設值之內容永遠不會成為程式碼; isText為true者(已確知為字串)一律為字串
 function renderDefault(defaultVal, typeLower, dialect, isText) {
     if (defaultVal === null || defaultVal === undefined) {
         return null
     }
 
-    //bit, mysql之bit(1)與mssql之bit以1或0(寫成字串'1'、'0')表示, 同修前
+    //bit, mysql(含mariadb)之bit(1)與mssql之bit以1或0(寫成字串'1'、'0')表示; 其餘方言之bit(1)同其他型別, 為資料庫所給之值
     let bitVal = null
-    if (typeLower === 'bit(1)') {
+    if ((dialect === 'mysql' || dialect === 'mariadb') && typeLower === 'bit(1)') {
         bitVal = defaultVal === 'b\'1\'' ? '1' : '0'
     }
     else if (dialect === 'mssql' && typeLower === 'bit') {
@@ -125,7 +151,7 @@ function renderDefault(defaultVal, typeLower, dialect, isText) {
         if (!isText && isFnDefault(defaultVal)) {
             return 'sequelize.fn(' + jsStr(defaultVal.replace(/\(\)$/, '')) + ')'
         }
-        if (!isText && (typeLower.indexOf('date') === 0 || typeLower.indexOf('timestamp') === 0) && _.includes(DATE_LITERALS, defaultVal.toLowerCase())) {
+        if (!isText && RE_DATE_TYPE.test(typeLower) && isDateLiteral(defaultVal)) {
             return 'sequelize.literal(' + jsStr(defaultVal) + ')'
         }
         if (bitVal !== null) {
@@ -143,8 +169,31 @@ function renderDefault(defaultVal, typeLower, dialect, isText) {
 }
 
 
-//renderType, 型別字串轉為模型檔之型別運算式: 為可對應之型別者為DataTypes之固定寫法(長度只取(數字)), 無法對應者為字串字面值(jsPlain)
-function renderType(_val) {
+//RE_DEC, 小數型別: decimal(含其起首者)、dec與numeric(其後為空白、括號或結尾)
+let RE_DEC = /^(decimal|(dec|numeric)(?=[\s(]|$))/
+
+//RE_NUMERIC, 小數型別中以numeric書寫者
+let RE_NUMERIC = /^numeric/
+
+//RE_DEC_BARE, 只有名稱而不含精度之小數型別(postgres與mssql之describeTable所給者)
+let RE_DEC_BARE = /^(decimal|numeric)$/i
+
+
+//numFlags, 數值型別之unsigned與zerofill(mysql、mariadb)
+function numFlags(attr) {
+    return (/unsigned/.test(attr) ? '.UNSIGNED' : '') + (/zerofill/.test(attr) ? '.ZEROFILL' : '')
+}
+
+
+//isDecimal, 型別是否寫成DataTypes.DECIMAL: 小數型別一律為是, 唯一例外為不含精度之numeric, 只有postgres(不限精度)為是, 其餘(sqlite)維持DataTypes.DOUBLE:
+//已發布之下游對未指定精度之DECIMAL欄以小數位為0判斷查詢條件, 會拒絕含小數之文字條件
+function isDecimal(attr, dialect) {
+    return RE_DEC.test(attr) && (!RE_NUMERIC.test(attr) || dialect === 'postgres' || jsDec(attr) !== '')
+}
+
+
+//renderType, 型別字串轉為模型檔之型別運算式: 為可對應之型別者為DataTypes之固定寫法(長度只取(數字), 小數之精度與小數位只取(數字)與(數字,數字)), 無法對應者為字串字面值(jsPlain)
+function renderType(_val, dialect) {
     let _attr = _.toString((_val || '')).toLowerCase()
     let val = jsStr(_val, '"')
 
@@ -155,13 +204,7 @@ function renderType(_val) {
         val = 'DataTypes.BOOLEAN'
     }
     else if (_attr.match(/^(smallint|mediumint|tinyint|int)/)) {
-        val = 'DataTypes.INTEGER' + jsLen(_attr)
-
-        let unsigned = _attr.match(/unsigned/i)
-        if (unsigned) val += '.UNSIGNED'
-
-        let zero = _attr.match(/zerofill/i)
-        if (zero) val += '.ZEROFILL'
+        val = 'DataTypes.INTEGER' + jsLen(_attr) + numFlags(_attr)
     }
     else if (_attr.match(/^bigint/)) {
         val = 'DataTypes.BIGINT'
@@ -198,8 +241,8 @@ function renderType(_val) {
     else if (_attr.match(/^(float|float4)/)) {
         val = 'DataTypes.FLOAT'
     }
-    else if (_attr.match(/^decimal/)) {
-        val = 'DataTypes.DECIMAL'
+    else if (isDecimal(_attr, dialect)) {
+        val = 'DataTypes.DECIMAL' + jsDec(_attr) + numFlags(_attr)
     }
     else if (_attr.match(/^(float8|double precision|numeric)/)) {
         val = 'DataTypes.DOUBLE'
@@ -306,7 +349,7 @@ AutoSequelize.prototype.build = function(cb) {
     }
 
     //fixSqliteDefaults, sqlite之describeTable以replace(/'/g, '')去除預設值內所有單引號(sequelize sqlite/query.js), 預設值之單引號因而遺失;
-    //另以PRAGMA table_info取原始之預設值: 為'...'字串字面值者還原其內容(''為單引號), 其餘(如(datetime('now')))取原文; 其餘方言不受影響
+    //另以PRAGMA table_info取原始之預設值: 為文字者還原其內容(見sqliteText), 其餘(如(datetime('now')))取原文; 其餘方言不受影響
     function fixSqliteDefaults(table, fields) {
         return sqliteTableInfo(table).then(function(rows) {
             let orig = new Map()
@@ -317,12 +360,55 @@ AutoSequelize.prototype.build = function(cb) {
                 let fd = getOwn(fields, f)
                 let o = orig.get(f)
                 if (!isstr(fd.defaultValue) || !isstr(o)) return
-                let m = RE_SQLITE_QUOTED.exec(o)
-                fd.defaultValue = m !== null ? m[1].replace(/''/g, '\'') : o
-                if (m !== null) {
+                let text = sqliteText(o)
+                fd.defaultValue = text !== null ? text : o
+                if (text !== null) {
                     TEXT_DEFAULTS.add(fd)
                 }
             })
+        })
+    }
+
+    //defaultSchema, 一個資料庫含多個schema之方言(postgres、mssql)才有值, 見dialects
+    let defaultSchema = _.get(self.dialect, 'defaultSchema')
+
+    //schemas, 建表清單所給各表之schema(只有mssql與mariadb之清單有)
+    let schemas = new Map()
+
+    //schemaOf, 外鍵與精度查詢所用之schema: postgres、mssql依序為清單所給者、options.schema、defaultSchema, 其餘方言為資料庫名稱
+    function schemaOf(table) {
+        if (!defaultSchema) {
+            return self.sequelize.config.database
+        }
+        return schemas.get(table) || self.options.schema || defaultSchema
+    }
+
+    //fillPrecision, postgres與mssql之describeTable只給型別名稱(NUMERIC、DECIMAL)而不含精度: 有此種欄之表另以一次查詢取得, 併入型別文字(如NUMERIC(10,2)), 與其餘方言之形式相同;
+    //postgres之numeric未限精度者(精度為null)維持原文; 查無該欄者不得當成沒有精度, 以固定訊息拒絕(不含名稱)
+    function fillPrecision(table, fields) {
+        let names = _.filter(_.keys(fields), function(f) {
+            return RE_DEC_BARE.test(getOwn(fields, f).type)
+        })
+        if (!defaultSchema || names.length === 0) return fields
+        return self.sequelize.query(self.dialect.getPrecisionQuery(table, schemaOf(table)), {
+            type: self.sequelize.QueryTypes.SELECT,
+            raw: true
+        }).then(function(rows) {
+            let found = new Map()
+            _.each(rows, function(r) {
+                found.set(r.column_name, r)
+            })
+            _.each(names, function(f) {
+                let r = found.get(f)
+                if (r === undefined) {
+                    throw new FixedMsg('invalid precision list: no precision found for a decimal column, no model file written')
+                }
+                if (r.numeric_precision !== null) {
+                    let fd = getOwn(fields, f)
+                    fd.type = fd.type + '(' + r.numeric_precision + ',' + r.numeric_scale + ')'
+                }
+            })
+            return fields
         })
     }
 
@@ -334,7 +420,7 @@ AutoSequelize.prototype.build = function(cb) {
                     return fields
                 })
             }
-            return fields
+            return fillPrecision(table, fields)
         }).then(function(fields) {
             setOwnKey(self.tables, String(table), fields)
             _callback()
@@ -347,7 +433,7 @@ AutoSequelize.prototype.build = function(cb) {
         callback(err)
     }
 
-    if (self.options.dialect === 'postgres' && self.options.schema) {
+    if (defaultSchema && self.options.schema) {
         let showTablesSql = this.dialect.showTablesQuery(self.options.schema)
         self.sequelize.query(showTablesSql, {
             raw: true,
@@ -371,6 +457,11 @@ AutoSequelize.prototype.build = function(cb) {
     }
 
     function processTablesCore(__tables) {
+        _.each(__tables, function(t) {
+            if (_.has(t, 'schema')) {
+                schemas.set(t.tableName, t.schema)
+            }
+        })
         __tables = _.map(__tables, tableNameOf)
 
         let tables
@@ -409,7 +500,7 @@ AutoSequelize.prototype.build = function(cb) {
 
         let sql
         try {
-            sql = self.dialect.getForeignKeysQuery(table, self.sequelize.config.database)
+            sql = self.dialect.getForeignKeysQuery(table, schemaOf(table))
         }
         catch (err) {
             return fn(err)
@@ -536,7 +627,8 @@ AutoSequelize.prototype.run = function(callback) {
                 // column's attributes
                 let fieldAttr = _.keys(fd)
                 let fieldName = self.options.camelCase ? _.camelCase(field) : field
-                out += spaces + spaces + jsKey(fieldName) + ': {\n'
+                //buf, 本欄之文字: 去除最後之逗號只處理本欄, 不對已產生之全部文字重做(欄數多時耗時以平方成長)
+                let buf = spaces + spaces + jsKey(fieldName) + ': {\n'
 
                 // Serial key for postgres...
                 let defaultVal = fd.defaultValue
@@ -579,24 +671,34 @@ AutoSequelize.prototype.run = function(callback) {
 
                     if (attr === 'foreignKey') {
                         if (isSerialKey) {
-                            out += spaces + spaces + spaces + 'autoIncrement: true'
+                            buf += spaces + spaces + spaces + 'autoIncrement: true'
                         }
                         else if (foreignKey.isForeignKey) {
-                            out += spaces + spaces + spaces + 'references: {\n'
-                            out += spaces + spaces + spaces + spaces + 'model: ' + jsStr(fd[attr].foreignSources.target_table) + ',\n'
-                            out += spaces + spaces + spaces + spaces + 'key: ' + jsStr(fd[attr].foreignSources.target_column) + '\n'
-                            out += spaces + spaces + spaces + '}'
+                            let link = fd[attr].foreignSources
+                            buf += spaces + spaces + spaces + 'references: {\n'
+                            if (self.dialect.defaultSchema && link.target_schema !== link.source_schema) {
+                                //目標表在另一schema(postgres、mssql): 只寫表名會指到本schema之同名表, 故連同schema寫出(sequelize之表名物件)
+                                buf += spaces + spaces + spaces + spaces + 'model: {\n'
+                                buf += spaces + spaces + spaces + spaces + spaces + 'tableName: ' + jsStr(link.target_table) + ',\n'
+                                buf += spaces + spaces + spaces + spaces + spaces + 'schema: ' + jsStr(link.target_schema) + '\n'
+                                buf += spaces + spaces + spaces + spaces + '},\n'
+                            }
+                            else {
+                                buf += spaces + spaces + spaces + spaces + 'model: ' + jsStr(link.target_table) + ',\n'
+                            }
+                            buf += spaces + spaces + spaces + spaces + 'key: ' + jsStr(link.target_column) + '\n'
+                            buf += spaces + spaces + spaces + '}'
                         }
                         else return true
                     }
                     else if (attr === 'primaryKey') {
                         if (isPrimaryKey) {
-                            out += spaces + spaces + spaces + 'primaryKey: true'
+                            buf += spaces + spaces + spaces + 'primaryKey: true'
                         }
                         else return true
                     }
                     else if (attr === 'allowNull') {
-                        out += spaces + spaces + spaces + attr + ': ' + jsVal(fd[attr])
+                        buf += spaces + spaces + spaces + attr + ': ' + jsVal(fd[attr])
                         if (self.options.typescript) tsAllowNull = fd[attr]
                     }
                     else if (attr === 'defaultValue') {
@@ -612,33 +714,33 @@ AutoSequelize.prototype.run = function(callback) {
                             return true
                         }
                         else {
-                            out += spaces + spaces + spaces + attr + ': ' + val_text
+                            buf += spaces + spaces + spaces + attr + ': ' + val_text
                         }
                     }
                     else if (attr === 'type' && enumLit !== null) {
-                        out += spaces + spaces + spaces + attr + ': DataTypes.' + enumLit
+                        buf += spaces + spaces + spaces + attr + ': DataTypes.' + enumLit
                     }
                     else {
                         //型別字串依型別對應表轉為DataTypes, 其餘屬性(comment、autoIncrement、unique等)之值不是型別, 不經型別對應表
-                        let val = attr === 'type' ? renderType(fd[attr]) : jsPlain(fd[attr])
-                        out += spaces + spaces + spaces + jsProp(attr) + ': ' + val
+                        let val = attr === 'type' ? renderType(fd[attr], self.sequelize.options.dialect) : jsPlain(fd[attr])
+                        buf += spaces + spaces + spaces + jsProp(attr) + ': ' + val
                         if (self.options.typescript) tsVal = val
                     }
 
-                    out += ','
-                    out += '\n'
+                    buf += ','
+                    buf += '\n'
                 })
 
                 if (isUnique) {
-                    out += spaces + spaces + spaces + 'unique: true,\n'
+                    buf += spaces + spaces + spaces + 'unique: true,\n'
                 }
 
                 if (self.options.camelCase) {
-                    out += spaces + spaces + spaces + 'field: ' + jsStr(field) + ',\n'
+                    buf += spaces + spaces + spaces + 'field: ' + jsStr(field) + ',\n'
                 }
 
                 // removes the last `,` within the attribute options
-                out = out.trim().replace(/,+$/, '') + '\n'
+                out += buf.trimEnd().replace(/,+$/, '') + '\n'
 
                 out += spaces + spaces + '}'
                 if ((i + 1) < fields.length) {
@@ -752,19 +854,7 @@ AutoSequelize.prototype.write = function(attributes, typescriptFiles, callback) 
 
     let errs = []
     async.eachOfLimit(tables, WRITE_LIMIT, createFile, function() {
-        let err = _.find(errs, Boolean) || null
-        if (err || !self.options.eslint) {
-            return callback(err)
-        }
-        // let engine = new CLIEngine({ fix: true })
-        // let report = engine.executeOnFiles([self.options.directory])
-        // CLIEngine.outputFixes(report)
-        //https://eslint.org/docs/developer-guide/nodejs-api#eslint-class
-        //ESLint 7之後已取消CLIEngine, 相關語法移至ESLint, executeOnFiles更名為lintFiles, outputFixes名稱未更動
-        let engine = new ESLint({ fix: true })
-        let report = engine.lintFiles([self.options.directory])
-        ESLint.outputFixes(report)
-        callback()
+        callback(_.find(errs, Boolean) || null)
     })
 
     if (self.options.typescript) {
