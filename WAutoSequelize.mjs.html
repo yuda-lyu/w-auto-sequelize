@@ -77,6 +77,12 @@ const DIALECTS = ['mysql', 'mariadb', 'sqlite', 'postgres', 'mssql']
 const DIALECTS_SCHEMA = ['postgres', 'mssql']
 
 
+//getDbFile, sqlite之資料庫檔案於呼叫當時定案為絕對路徑(rulebook R26); ':memory:'為記憶體資料庫, 不是檔案
+function getDbFile(p) {
+    return p === ':memory:' ? p : path.resolve(p)
+}
+
+
 function getStoragePaths(dialect, storage, database) {
     //sqlite之資料庫檔案路徑(儲存路徑, 診斷輸出之細節須遮罩): storage未給時sqlite以database為檔案; 取原樣、正規化與絕對路徑, 其餘方言無檔案路徑
     if (dialect !== 'sqlite') {
@@ -97,7 +103,11 @@ function getStoragePaths(dialect, storage, database) {
  *
  * 回傳之tables與foreignKeys，表名依字碼次序排列(整數形狀之表名，如'10'，依JavaScript物件之規則排在最前)，各表之欄位維持資料庫內之次序；欄位為主鍵又為外鍵者，模型檔同時寫出primaryKey與references；sqlite之外鍵省略目標欄(REFERENCES 父表)者以父表之主鍵為目標欄
  *
- * 資料庫內之文字(表名、欄名、型別、預設值、註解、列舉值、外鍵之表名與欄名)一律只是資料：寫入模型檔時皆轉為字串字面值(跳脫反斜線、引號、控制字元、換行、U+2028、U+2029與單獨代理字元)，不會成為程式碼，名稱含引號等字元者照常產生；欄名或表名為__proto__、constructor等者於模型檔與回傳之tables皆保有。預設值僅於為函數呼叫形狀(識別字加()，如now()，不分欄位型別)時以sequelize.fn寫出、日期型別之固定關鍵字(current_timestamp、current_date、current_time、localtime、localtimestamp，不加括號)以sequelize.literal寫出，其餘一律為字串。外鍵查詢與表清單查詢中之表名、資料庫名與schema依方言跳脫
+ * 資料庫內之文字(表名、欄名、型別、預設值、註解、列舉值、外鍵之表名與欄名)一律只是資料：寫入模型檔時皆轉為字串字面值(跳脫反斜線、引號、控制字元、換行、U+2028、U+2029與單獨代理字元)，不會成為程式碼，名稱含引號等字元者照常產生；欄名或表名為__proto__、constructor等者於模型檔與回傳之tables皆保有。外鍵查詢與表清單查詢中之表名、資料庫名與schema依方言跳脫
+ *
+ * 模型檔之預設值，以「用模型新增一列而不給該欄時，所存之值與資料庫自己之預設值相同」為準。sqlite、postgres與mssql依資料庫所存之預設值原文判斷：文字與數字為字串，其餘(函數、關鍵字、運算式)為sequelize.literal(postgres之識別字加()，如now()，為sequelize.fn)，寫成字串會存成他值者(如日期時間欄之文字、JSON欄之文字)亦為sequelize.literal，NULL不寫出；sqlite未加引號之單字(含localtime、localtimestamp)依sqlite之規則為文字。只能由資料庫填入者(mssql之newsequentialid()、以sp_bindefault繫結者，以及含$名稱而會被sequelize當成綁定參數之SQL)不寫出預設值而加註解，該欄寫成allowNull: true，新增時不給值即由資料庫填入。mysql與mariadb依欄位描述之形狀判斷：識別字加()為sequelize.fn，日期時間型別之固定關鍵字(current_timestamp、current_date、current_time、localtime、localtimestamp)與bit(n)之b'101'為sequelize.literal，其餘為字串
+ *
+ * 模型檔之型別：MONEY為DataTypes.DECIMAL(19, 4)(postgres之money讀回為含貨幣符號之文字，維持字串)、SMALLMONEY為DataTypes.DECIMAL(10, 4)、SMALLDATETIME為DataTypes.DATE；postgres之陣列為DataTypes.ARRAY(元素型別)，元素為列舉、位元、間隔、範圍、bytea與自訂型別者以型別名稱之字串寫出；mysql與mariadb之float(M,D)、double(M,D)帶位數，UNSIGNED與ZEROFILL只於此兩者寫出；無法對應之型別為型別名稱之字串。sqlite之生成欄列於模型檔並加註解，寫成allowNull: true，不可給值
  *
  * 寫出模型檔時，任一表名不可作為檔名(wsemi之isFileName判定：含路徑分隔字元、為.或..、含NUL，Windows另含&lt;>:"|?*與控制字元，或為空)者，整批reject固定字串'invalid table name: not usable as a file name (m of n tables, first at index i), no model file written'(不含該表名，只以筆數與序號定位)，先於建立輸出資料夾，不寫任何檔；directory為null或''(只回傳結果)時不檢查。建表清單內有兩個以上同名而分屬不同schema之表(mssql之清單含全部schema，其餘方言只列一個)者，reject固定字串'invalid table list: the same table name is in more than one schema, no model file written'(不含該表名)，不論directory為何
  *
@@ -109,10 +119,10 @@ function getStoragePaths(dialect, storage, database) {
  * @param {String} [opt.username=null] 輸入使用者名稱字串，預設null。未給、null或''者reject'need username'；非字串者reject'invalid opt.username: must be a string'
  * @param {String} [opt.password=null] 輸入密碼字串，預設null。未給、null或''者reject'need password'；非字串者reject'invalid opt.password: must be a string'
  * @param {String} [opt.dialect=null] 輸入資料庫種類字串，預設null，可選'mysql', 'mariadb', 'sqlite', 'postgres', 'mssql'。未給、null或''者reject'need dialect'；其餘值reject'invalid opt.dialect: must be one of 'mysql', 'mariadb', 'sqlite', 'postgres', 'mssql''
- * @param {String} [opt.directory='./models'] 輸入models儲存的資料夾名稱字串，預設'./models'。null或''者不建立資料夾、不寫出模型檔，只回傳結果；其餘非字串(含0、false、NaN)者reject固定字串'invalid opt.directory: must be a string'、含NUL字元者reject'invalid opt.directory: must not contain a NUL character'(皆不回顯該值)；資料夾無法建立(如為既有檔案、父層為既有檔案、無權限)者reject fs之錯誤(訊息只帶系統呼叫與路徑，有code與path)
+ * @param {String} [opt.directory='./models'] 輸入models儲存的資料夾名稱字串，預設'./models'。null或''者不建立資料夾、不寫出模型檔，只回傳結果；相對路徑於呼叫當時依工作目錄定案，其後切換工作目錄不影響寫出位置；其餘非字串(含0、false、NaN)者reject固定字串'invalid opt.directory: must be a string'、含NUL字元者reject'invalid opt.directory: must not contain a NUL character'(皆不回顯該值)；資料夾無法建立(如為既有檔案、父層為既有檔案、無權限)者reject fs之錯誤(訊息只帶系統呼叫與路徑，有code與path)
  * @param {String} [opt.host='localhost'] 輸入連線主機host位址字串，預設'localhost'。給了而非字串者reject'invalid opt.host: must be a string'
  * @param {Integer} [opt.port=null] 輸入連線主機port整數，預設null。數字或數字字串(如'3306')皆可，範圍1~65535，以數字傳給sequelize；未給或null者reject'need port'；給了而不是範圍內之整數(含0、''、小數、超出範圍)者reject'invalid opt.port: must be an integer from 1 to 65535'
- * @param {String} [opt.storage=''] 輸入sqlite檔案位置字串，預設''。給了而非字串者reject'invalid opt.storage: must be a string'，含NUL字元者reject'invalid opt.storage: must not contain a NUL character'
+ * @param {String} [opt.storage=''] 輸入sqlite檔案位置字串，預設''。相對路徑(含未給storage而以database為檔案者)於呼叫當時依工作目錄定案；':memory:'為記憶體資料庫。給了而非字串者reject'invalid opt.storage: must be a string'，含NUL字元者reject'invalid opt.storage: must not contain a NUL character'
  * @param {String} [opt.schema=null] 輸入schema名稱字串，預設null，適用於dialect為'postgres'與'mssql'：只列出該schema之表並以它描述，外鍵亦於該schema內查詢。未給或null者，'postgres'為'public'，'mssql'為列出全部schema之表(同一表名在兩個以上schema者reject)。給了而不是有內容之字串(含'')者，不論dialect皆reject'invalid opt.schema: must be a non-empty string'；其餘dialect忽略所給之值。該schema不存在或沒有表者resolve空結果
  * @param {Boolean} [opt.logging=false] 輸入是否紀錄sequelize實際執行的sql指令布林值，預設false，型別錯誤者視同false。為true時預設只輸出敘述種類(如console.log('sql', { stmt: 'SELECT' }))，不輸出sql全文；需搭配opt.logDetail或opt.funLog才取得sql全文(含表名)
  * @param {Boolean} [opt.logDetail=false] 輸入是否於console輸出遮罩後之細節布林值，預設false，型別錯誤者視同false。診斷輸出(console)預設只含固定標籤與不含個資之摘要(不含sql全文、錯誤原文、路徑)；為true時console輸出(label, 細節)：sql全文以console.log('sql', sql全文)，建表或外鍵查詢失敗之錯誤物件副本以console.error(label, 錯誤)，有洩漏個資之風險，僅供除錯使用。帳號、密碼與sqlite檔案路徑於任何情形皆以***遮罩
@@ -134,6 +144,8 @@ function WAutoSequelize(opt = {}) {
     let storage = ''
     let schema = null
     let directory = './models'
+    let dirOut = null
+    let dbFile = ''
     let logDetail = null
     let funLog = null
     let logging = false
@@ -203,6 +215,10 @@ function WAutoSequelize(opt = {}) {
         logging = rd.read('logging') === true
         logDetail = rd.read('logDetail')
         funLog = rd.read('funLog')
+
+        //相對路徑於呼叫當時定案(rulebook R26): 開啟資料庫檔與寫出模型檔皆在等待之後, 呼叫端其間切換工作目錄者不得讀寫另一處之檔
+        dirOut = directory ? path.resolve(directory) : directory
+        dbFile = dialect === 'sqlite' ? getDbFile(storage || database) : storage
     }
     catch (err) {
         //getOptReader之固定訊息(invalid opt: must be a readable object、invalid opt.&lt;鍵>: must be …), 不含傳入之值
@@ -211,10 +227,10 @@ function WAutoSequelize(opt = {}) {
     }
     let options = {
         dialect,
-        directory,
+        directory: dirOut,
         host,
         port,
-        storage,
+        storage: dbFile,
         // additional: {
         //     timestamps: false
         // },
@@ -298,7 +314,7 @@ export default WAutoSequelize
 <br class="clear">
 
 <footer>
-    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Wed Dec 30 2026 12:32:32 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
+    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Fri Jan 01 2027 00:27:53 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
 </footer>
 
 <script>prettyPrint();</script>

@@ -48,7 +48,6 @@
             <pre class="prettyprint source linenums"><code>
 //let _ = Sequelize.Utils._;
 let _ = require('lodash')
-let SqlString = require('./sql-string')
 
 
 //寫入SQL之外來文字(表名、資料庫名、schema)一律經下列各方言之跳脫函數(rulebook R12): sqlite之PRAGMA引數為識別字, 其餘為字串字面值
@@ -67,9 +66,14 @@ function quoteSqlite(name) {
 }
 
 
-//escMysql, mysql與mariadb之字串字面值(反斜線跳脫, 規則同sequelize)
+//escMysql, mysql與mariadb之字串字面值: 單引號加倍, 不以反斜線跳脫(sql_mode含NO_BACKSLASH_ESCAPES時反斜線只是一般字元);
+//文字含反斜線者, 其字面值於兩種模式下之意義不同, 改以UTF-8之十六進位表示
 function escMysql(v) {
-    return SqlString.escape(typeof v === 'string' ? v : String(v), null, 'mysql')
+    let s = typeof v === 'string' ? v : String(v)
+    if (s.indexOf('\\') >= 0) {
+        return '_utf8mb4 X\'' + Buffer.from(s, 'utf8').toString('hex') + '\''
+    }
+    return '\'' + s.replace(/'/g, '\'\'') + '\''
 }
 
 
@@ -125,7 +129,7 @@ exports.sqlite = {
 
 exports.mysql = {
     //listsPrimaryKey, 外鍵查詢之結果是否逐欄列出主鍵約束(mysql、mariadb、mssql為是): 為是者, 欄有查詢結果而無主鍵之列即不是主鍵
-    //(沒有主鍵之表, mysql把不可空之唯一鍵描述為主鍵, 以此分辨); sqlite之結果只有外鍵、postgres之結果只列各約束之第一欄, 兩者以欄位描述之primaryKey為準
+    //(沒有主鍵之表, mysql把不可空之唯一鍵描述為主鍵, 以此分辨); sqlite之結果只有外鍵、postgres之結果於外鍵以外只列各約束之第一欄, 兩者以欄位描述之primaryKey為準
     listsPrimaryKey: true,
     /**
    * Generates an SQL query that returns all foreign keys of a table.
@@ -202,7 +206,9 @@ exports.postgres = {
     /**
    * Generates an SQL query that returns all foreign keys of a table.
    *
-   * 自動編號欄之預設值以pg_get_expr取得: PostgreSQL 12起pg_attrdef已無adsrc欄, 查詢會失敗
+   * 自動編號欄之預設值以pg_get_expr取得: PostgreSQL 12起pg_attrdef已無adsrc欄, 查詢會失敗;
+   * 外鍵逐欄列出(conkey與confkey依次序一一對應), 其餘約束只列第一欄: 多欄之唯一約束若逐欄列出, 各欄會被寫成單獨唯一;
+   * 次序: 外鍵在後, 其中各外鍵之第一欄在最後, 使同屬數個約束之欄以自己為首欄之外鍵為準
    *
    * @param  {String} tableName  The name of the table.
    * @param  {String} schemaName The name of the schema.
@@ -213,17 +219,18 @@ exports.postgres = {
       o.conname AS constraint_name, \
       (SELECT nspname FROM pg_namespace WHERE oid=m.relnamespace) AS source_schema, \
       m.relname AS source_table, \
-      (SELECT a.attname FROM pg_attribute a WHERE a.attrelid = m.oid AND a.attnum = o.conkey[1] AND a.attisdropped = false) AS source_column, \
+      (SELECT a.attname FROM pg_attribute a WHERE a.attrelid = m.oid AND a.attnum = k.src AND a.attisdropped = false) AS source_column, \
       (SELECT nspname FROM pg_namespace WHERE oid=f.relnamespace) AS target_schema, \
       f.relname AS target_table, \
-      (SELECT a.attname FROM pg_attribute a WHERE a.attrelid = f.oid AND a.attnum = o.confkey[1] AND a.attisdropped = false) AS target_column, \
+      (SELECT a.attname FROM pg_attribute a WHERE a.attrelid = f.oid AND a.attnum = k.tgt AND a.attisdropped = false) AS target_column, \
       o.contype, \
-      (SELECT pg_catalog.pg_get_expr(d.adbin, d.adrelid) AS extra FROM pg_catalog.pg_attribute a LEFT JOIN pg_catalog.pg_attrdef d ON (a.attrelid, a.attnum) = (d.adrelid,  d.adnum) \ WHERE NOT a.attisdropped AND a.attnum > 0 AND a.attrelid = o.conrelid AND a.attnum = o.conkey[1]\ LIMIT 1) \
+      (SELECT pg_catalog.pg_get_expr(d.adbin, d.adrelid) AS extra FROM pg_catalog.pg_attribute a LEFT JOIN pg_catalog.pg_attrdef d ON (a.attrelid, a.attnum) = (d.adrelid,  d.adnum) \ WHERE NOT a.attisdropped AND a.attnum > 0 AND a.attrelid = o.conrelid AND a.attnum = k.src\ LIMIT 1) \
     FROM pg_constraint o \
+    LEFT JOIN LATERAL unnest(CASE WHEN o.contype = \'f\' THEN o.conkey ELSE o.conkey[1:1] END, o.confkey) WITH ORDINALITY AS k(src, tgt, ord) ON true \
     LEFT JOIN pg_class c ON c.oid = o.conrelid \
     LEFT JOIN pg_class f ON f.oid = o.confrelid \
     LEFT JOIN pg_class m ON m.oid = o.conrelid \
-    WHERE o.conrelid = (SELECT t.oid FROM pg_class t INNER JOIN pg_namespace n ON n.oid = t.relnamespace WHERE n.nspname = ' + escPg(schemaName) + ' AND t.relname = ' + escPg(tableName) + ')'
+    WHERE o.conrelid = (SELECT t.oid FROM pg_class t INNER JOIN pg_namespace n ON n.oid = t.relnamespace WHERE n.nspname = ' + escPg(schemaName) + ' AND t.relname = ' + escPg(tableName) + ') ORDER BY (o.contype = \'f\'), k.ord DESC, o.oid'
     },
     /**
    * 一張表各欄之精度與小數位, 見PRECISION_SQL
@@ -234,6 +241,21 @@ exports.postgres = {
    */
     getPrecisionQuery: function(tableName, schemaName) {
         return PRECISION_SQL + escPg(schemaName) + ' AND TABLE_NAME = ' + escPg(tableName)
+    },
+    /**
+   * 一張表各欄之型別全名(陣列為元素型別加[]、使用者定義之型別為其名稱)與預設值原文: describeTable只給'ARRAY'、'USER-DEFINED'與刪去引號、轉型之預設值
+   *
+   * @param  {String} tableName  The name of the table.
+   * @param  {String} schemaName The name of the schema.
+   * @return {String}            The generated sql query.
+   */
+    getColumnsQuery: function(tableName, schemaName) {
+        return 'SELECT a.attname AS column_name, pg_catalog.format_type(a.atttypid, a.atttypmod) || repeat(\'[]\', a.attndims - 1) AS column_type, pg_catalog.pg_get_expr(d.adbin, d.adrelid) AS column_default ' +
+            'FROM pg_catalog.pg_attribute a ' +
+            'INNER JOIN pg_catalog.pg_class t ON t.oid = a.attrelid ' +
+            'INNER JOIN pg_catalog.pg_namespace n ON n.oid = t.relnamespace ' +
+            'LEFT JOIN pg_catalog.pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum ' +
+            'WHERE a.attnum > 0 AND NOT a.attisdropped AND n.nspname = ' + escPg(schemaName) + ' AND t.relname = ' + escPg(tableName)
     },
     /**
    * Determines if record entry from the getForeignKeysQuery
@@ -336,6 +358,19 @@ exports.mssql = {
         return PRECISION_SQL + escMssql(schemaName) + ' AND TABLE_NAME = ' + escMssql(tableName)
     },
     /**
+   * 一張表各欄之預設值原文: describeTable所給者已被刪去引號; 以sp_bindefault繫結之預設值沒有對應之約束, 其column_default為null
+   *
+   * @param  {String} tableName  The name of the table.
+   * @param  {String} schemaName The name of the schema.
+   * @return {String}            The generated sql query.
+   */
+    getColumnsQuery: function (tableName, schemaName) {
+        return 'SELECT c.name AS column_name, dc.definition AS column_default ' +
+            'FROM sys.columns c ' +
+            'LEFT JOIN sys.default_constraints dc ON dc.object_id = c.default_object_id ' +
+            'WHERE c.default_object_id &lt;> 0 AND c.object_id = OBJECT_ID(QUOTENAME(' + escMssql(schemaName) + ') + \'.\' + QUOTENAME(' + escMssql(tableName) + '))'
+    },
+    /**
    * 只列一個schema之表, 欄位同sequelize之表清單查詢(其結果由sequelize轉為{ tableName, schema })
    *
    * @param {String} schema The schema to list all tables from
@@ -390,7 +425,7 @@ exports.mssql = {
 <br class="clear">
 
 <footer>
-    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Wed Dec 30 2026 12:32:32 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
+    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Fri Jan 01 2027 00:27:53 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
 </footer>
 
 <script>prettyPrint();</script>
