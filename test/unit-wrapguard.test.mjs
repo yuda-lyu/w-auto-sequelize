@@ -11,27 +11,36 @@ let read = (f) => fs.readFileSync(path.resolve(f), 'utf8')
 
 
 //PINS, 各檔之審查結果
-//allow: 已審查為非外來值之運算式(原文 → 出現筆數): spaces為縮排(由indentation選項與空白或Tab組成)、attr為屬性名常數(其前有attr === '...'之判斷)、val_text與enumLit與val為經包裝函數產出之運算式文字、
+//allow: 已審查為非外來值之運算式(原文 → 出現筆數): spaces為縮排(由indentation選項與空白或Tab組成)、attr為屬性名常數(其前有attr === '...'之判斷)、val_text與enumLit與typeExpr為經包裝函數產出之運算式文字、expr為陣列元素之型別運算式(renderType之結果或固定文字)、
 //       numFlags為固定文字(.UNSIGNED、.ZEROFILL)、fd.type與r.numeric_precision與r.numeric_scale組成回傳之型別文字(如NUMERIC(10,2); 寫入模型檔時仍經renderType, 只取數字)、
 //       value為經jsStr或布林字串化之值、bad與tables.length與first為固定訊息內之整數、self.options.indentation為呼叫端選項(整數, 不是資料庫內之文字)
 //known: 含外來值但屬範圍外(typescript選項, WAutoSequelize未開放, 經公開介面無法觸及; 見rulebook R12〈範圍外〉)
 const PINS = {
     'src/auto-sequelize.js': {
-        allow: { 'spaces': 77, 'numFlags(_attr)': 2, 'fd.type': 1, 'r.numeric_precision': 1, 'r.numeric_scale': 1, 'self.options.indentation': 1, 'attr': 3, 'val_text': 1, 'enumLit': 1, 'val': 1, 'buf.trimEnd().replace(/,+$/, \'\')': 1, 'value': 1, 'bad': 1, 'tables.length': 1, 'first': 1 },
-        known: { 'tableName': 1, 'tsHelper.def.getMemberDefinition(spaces, fieldName, tsVal, tsAllowNull)': 1, 'tsHelper.def.getTableDefinition(tsTableDef, tableName)': 1 },
-        wrapped: 20,
-        //join為path.join(3處), replace為6處(defaultVal之()去除、mssql N字面值之單引號還原、sqlite三種引號之還原、buf之尾端逗號), String為布林之字串化(1處)與setOwnKey之鍵(表名2處、外鍵來源欄1處; 為物件之鍵, 不是串接)
-        counts: { join: 3, concat: 0, replace: 6, raw: 0, spread: 0, stringCall: 4 },
-        allowList: ['spaces', 'numFlags(_attr)', 'fd.type', 'r.numeric_precision', 'r.numeric_scale', 'self.options.indentation', 'attr', 'val_text', 'enumLit', 'val', 'buf.trimEnd().replace(/,+$/, \'\')', 'value', 'bad', 'tables.length', 'first'],
-        knownList: ['tableName', 'tsHelper.def.getMemberDefinition(spaces, fieldName, tsVal, tsAllowNull)', 'tsHelper.def.getTableDefinition(tsTableDef, tableName)'],
+        allow: { 'spaces': 83, 'expr': 1, 'numFlags(_attr, dialect)': 2, 'fd.type': 1, 'r.numeric_precision': 1, 'r.numeric_scale': 1, 'self.options.indentation': 1, 'attr': 4, 'val_text': 1, 'enumLit': 1, 'typeExpr': 1, 'buf.trimEnd().replace(/,+$/, \'\')': 1, 'value': 1, 'bad': 1, 'tables.length': 1, 'first': 1 },
+        known: { 'tableName': 1, 'tsHelper.def.getMemberDefinition(spaces, fieldName, typeExpr, tsAllowNull)': 1, 'tsHelper.def.getTableDefinition(tsTableDef, tableName)': 1 },
+        wrapped: 25,
+        //join為path.join(3處), replace為4處(預設值之()去除2處、陣列型別之[]去除、buf之尾端逗號), String為布林之字串化(1處)、物件之鍵(表名2處、外鍵來源欄1處)與查詢結果之欄名(1處); 皆不是串接
+        counts: { join: 3, concat: 0, replace: 4, raw: 0, spread: 0, stringCall: 5 },
+        allowList: ['spaces', 'expr', 'numFlags(_attr, dialect)', 'fd.type', 'r.numeric_precision', 'r.numeric_scale', 'self.options.indentation', 'attr', 'val_text', 'enumLit', 'typeExpr', 'buf.trimEnd().replace(/,+$/, \'\')', 'value', 'bad', 'tables.length', 'first'],
+        knownList: ['tableName', 'tsHelper.def.getMemberDefinition(spaces, fieldName, typeExpr, tsAllowNull)', 'tsHelper.def.getTableDefinition(tsTableDef, tableName)'],
     },
     'src/dialects.js': {
-        //跳脫函數本體(quoteSqlite、escPg、escMssql)內之s.replace(...): 為跳脫之實作; PRECISION_SQL: 固定之查詢文字(常數)
-        allowPredicate: (t) => /^s\.replace\(/.test(t) || t === 'PRECISION_SQL',
-        allow: { 'PRECISION_SQL': 2, 's.replace(/"/g, \'""\')': 1, 's.replace(/\\\\/g, \'\\\\\\\\\').replace(/\'/g, \'\\\'\\\'\')': 1, 's.replace(/\'/g, \'\\\'\\\'\')': 2 },
+        //跳脫函數本體(quoteSqlite、escMysql、escPg、escMssql)內之s.replace(...)與十六進位字串: 為跳脫之實作; PRECISION_SQL: 固定之查詢文字(常數)
+        allowPredicate: (t) => /^s\.replace\(/.test(t) || t === 'PRECISION_SQL' || t === 'Buffer.from(s, \'utf8\').toString(\'hex\')',
+        allow: { 'PRECISION_SQL': 2, 'Buffer.from(s, \'utf8\').toString(\'hex\')': 1, 's.replace(/"/g, \'""\')': 1, 's.replace(/\\\\/g, \'\\\\\\\\\').replace(/\'/g, \'\\\'\\\'\')': 1, 's.replace(/\'/g, \'\\\'\\\'\')': 3 },
         known: {},
-        wrapped: 13,
-        counts: { join: 0, concat: 0, replace: 5, raw: 0, spread: 0, stringCall: 4 },
+        wrapped: 17,
+        counts: { join: 0, concat: 0, replace: 6, raw: 0, spread: 0, stringCall: 4 },
+    },
+    'src/default-value.js': {
+        //PG_CAST為固定之正規表示式文字; s.replace(...)為SQL字串字面值之跳脫(quoteText); o為資料庫所存之預設值原文加外括號, 其結果只經renderKnown以jsStr寫入模型檔
+        allow: { 'PG_CAST': 2, 's.replace(/\'/g, \'\\\'\\\'\')': 1, 'o': 2 },
+        allowList: ['PG_CAST', 's.replace(/\'/g, \'\\\'\\\'\')', 'o'],
+        known: {},
+        wrapped: 0,
+        //replace為跳脫1處、引號之還原5處與數字之位數1處; String為數字之文字化
+        counts: { join: 0, concat: 0, replace: 7, raw: 0, spread: 0, stringCall: 1 },
     },
     'src/ts-helper.js': {
         //整檔屬typescript選項(範圍外)
@@ -139,12 +148,12 @@ describe('unit-wrapguard (R12 守門: 外來值串接站點須經核可之包裝
         it('G2 掃描之檔涵蓋全部會組成模型檔文字或SQL之src檔: src內其餘檔不含組成模型檔或SQL之串接(js-str為包裝本身)', function() {
             let scanned = Object.keys(PINS).map((f) => path.basename(f))
             let others = fs.readdirSync(path.resolve('src')).filter((f) => /\.(js|mjs)$/.test(f) && !scanned.includes(f))
-            //WAutoSequelize.mjs: 只組參數檢查之固定訊息, getSqlStmt.mjs: 取SQL敘述種類(只讀), sql-string.js: 沿用之字面值跳脫實作, js-str.js: 包裝本身
-            assert.deepStrictEqual(others.sort(), ['WAutoSequelize.mjs', 'getSqlStmt.mjs', 'js-str.js', 'sql-string.js'])
+            //WAutoSequelize.mjs: 只組參數檢查之固定訊息, getSqlStmt.mjs: 取SQL敘述種類(只讀), js-str.js: 包裝本身
+            assert.deepStrictEqual(others.sort(), ['WAutoSequelize.mjs', 'getSqlStmt.mjs', 'js-str.js'])
         })
 
         it('G2 auto-sequelize.js與dialects.js不執行字串(無eval、new Function、vm、child_process)', function() {
-            for (let f of ['src/auto-sequelize.js', 'src/dialects.js', 'src/js-str.js', 'src/WAutoSequelize.mjs']) {
+            for (let f of ['src/auto-sequelize.js', 'src/default-value.js', 'src/dialects.js', 'src/js-str.js', 'src/WAutoSequelize.mjs']) {
                 let code = read(f)
                 assert.ok(!/\beval\s*\(/.test(code), `${f}含eval`)
                 assert.ok(!/new\s+Function\b/.test(code), `${f}含new Function`)

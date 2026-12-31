@@ -291,27 +291,25 @@ describe('api-modelfile (R12 外來文字寫入模型檔: sqlite實檔 × 危險
             let m = loadModel(r.text.f)
             chk(m, '形狀像程式之預設值')
             assert.strictEqual(own(m.attrs, 'a').defaultValue, 'x()')
-            assert.strictEqual(own(m.attrs, 'b').defaultValue, 'CURRENT_TIMESTAMP')
+            //日期時間欄之文字寫成字串時sequelize會轉為時刻, 故為文字之SQL字面值(仍是文字, 不是關鍵字)
+            assert.deepStrictEqual(JSON.parse(JSON.stringify(own(m.attrs, 'b').defaultValue)), { literal: '\'CURRENT_TIMESTAMP\'' })
             assert.strictEqual(own(m.attrs, 'c').defaultValue, 'now()')
             assert.strictEqual(own(m.attrs, 'd').defaultValue, 'a.b()')
         })
 
-        it('T5 未加引號之運算式預設值: 恰為識別字加()者為sequelize.fn, 日期型別之CURRENT_TIMESTAMP為sequelize.literal, 其餘運算式原文為字串', async function() {
+        it('T5 未加引號之運算式預設值: 為sequelize.literal(以括號包住, 建表語句亦可用), CURRENT_TIMESTAMP為sequelize.literal, 內容只是字串字面值', async function() {
             let sqls = ['CREATE TABLE e (id INTEGER PRIMARY KEY, a TEXT DEFAULT (abc()), b TEXT DEFAULT (datetime()), c DATETIME DEFAULT CURRENT_TIMESTAMP, d TEXT DEFAULT (abc(1)), e TEXT DEFAULT (datetime(\'now\')), f INTEGER DEFAULT 5, g TEXT DEFAULT (1+1))']
             let r = await genText(AutoSequelize, sub('t5e'), sqls)
             assert.strictEqual(r.err, null)
             let m = loadModel(r.text.e)
             chk(m, '運算式預設值')
-            assert.deepStrictEqual(JSON.parse(JSON.stringify(own(m.attrs, 'a').defaultValue)), { fn: 'abc' })
-            assert.deepStrictEqual(JSON.parse(JSON.stringify(own(m.attrs, 'b').defaultValue)), { fn: 'datetime' })
-            assert.deepStrictEqual(JSON.parse(JSON.stringify(own(m.attrs, 'c').defaultValue)), { literal: 'CURRENT_TIMESTAMP' })
-            assert.strictEqual(own(m.attrs, 'd').defaultValue, 'abc(1)')
-            assert.strictEqual(own(m.attrs, 'e').defaultValue, 'datetime(\'now\')')
-            assert.strictEqual(own(m.attrs, 'g').defaultValue, '1+1')
+            for (let [k, exp] of [['a', '(abc())'], ['b', '(datetime())'], ['c', 'CURRENT_TIMESTAMP'], ['d', '(abc(1))'], ['e', '(datetime(\'now\'))'], ['g', '(1+1)']]) {
+                assert.deepStrictEqual(JSON.parse(JSON.stringify(own(m.attrs, k).defaultValue)), { literal: exp }, k)
+            }
         })
 
         it('T5 DEFAULT NULL與無預設值之欄: 不寫出defaultValue(tables內為null); 數字預設值為其文字(同修前)', async function() {
-            //describeTable對DEFAULT NULL給null、PRAGMA table_info之dflt_value為文字NULL: 不得因後者而把null改為文字'NULL'
+            //describeTable對DEFAULT NULL給null、PRAGMA table_xinfo之dflt_value為文字NULL: 不得因後者而把null改為文字'NULL'
             let sqls = ['CREATE TABLE n (id INTEGER PRIMARY KEY, a TEXT DEFAULT NULL, j TEXT, b INTEGER DEFAULT 5, h INTEGER DEFAULT -3)']
             let r = await genText(AutoSequelize, sub('t5n'), sqls)
             assert.strictEqual(r.err, null)
@@ -324,7 +322,7 @@ describe('api-modelfile (R12 外來文字寫入模型檔: sqlite實檔 × 危險
             assert.strictEqual(own(own(r.tables, 'n'), 'a').defaultValue, null)
         })
 
-        it('T5 sqlite之預設值單引號還原(sequelize之describeTable刪去全部單引號): 取自PRAGMA table_info之原文', async function() {
+        it('T5 sqlite之預設值單引號還原(sequelize之describeTable刪去全部單引號): 取自PRAGMA table_xinfo之原文', async function() {
             let sqls = ['CREATE TABLE q (id INTEGER PRIMARY KEY, a TEXT DEFAULT \'it\'\'s\', b TEXT DEFAULT \'\', c TEXT DEFAULT \'a\\b\', d TEXT DEFAULT \'\'\'\'\'\')']
             let r = await genText(AutoSequelize, sub('t5q'), sqls)
             assert.strictEqual(r.err, null)

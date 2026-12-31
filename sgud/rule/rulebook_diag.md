@@ -20,7 +20,7 @@ Grep pattern: new Sequelize path: src   (只應出現在 src/auto-sequelize.js �
 | `src/auto-sequelize.js` `new Sequelize(...)`(建構函式) | 已套:`_.assign({}, options, { logging: 函數或false })`;`WAutoSequelize`依`opt.logging`給函數或`false` |
 | `src/auto-sequelize.js` `mapTables`(外鍵查詢失敗) | 已套:`self.logErr('foreign keys catch', err)` |
 | `src/auto-sequelize.js` `generateText`(建表清單或描述表失敗) | 已套:`self.logErr('tables catch', err)` |
-| `src/WAutoSequelize.mjs`、`dialects.js`、`sql-string.js`、`ts-helper.js`、`getSqlStmt.mjs` | 無console,可留 |
+| `src/WAutoSequelize.mjs`、`dialects.js`、`default-value.js`、`ts-helper.js`、`getSqlStmt.mjs` | 無console,可留 |
 
 **注入方式**:診斷單一出口`diag`宣告於`WAutoSequelize.mjs`,故由它建立`logErr(label, err)`(內部呼叫`diag(label, diag.brief(err), () => err, 'error')`)以第5個建構參數傳入`auto-sequelize.js`(CommonJS;其載入wsemi之ESM函數見R12〈第1238項〉與R15);未給者為空函數(`AutoSequelize`非套件匯出,僅內部使用).
 
@@ -81,8 +81,8 @@ Grep pattern: new Sequelize path: src   (只應出現在 src/auto-sequelize.js �
 | 12 | `'error'`事件 | 無 | 不適用 | — |
 | 13 | console出口 | `src/`無console | 不適用 | `unit-diaglog` R1 |
 | 14 | `auto-sequelize.js` `write()`之`fs.mkdirSync`(及typescript選項才有之`fs.writeFileSync`,本套件未轉傳) | 原:同步throw於promise `then`內之回呼鏈(懸置);**2026-10-31起**:`mkdirSync`置於try內,失敗`return callback(err)`,由站6reject(R9) | 已修(R9) | `api-reject` R9;`unit-diaglog` R10(`mkdirSync`全檔恰一處且於try內) |
-| 15 | `src/sql-string.js`三處`throw new Error(… + 值)` | `escape`僅於`auto-sequelize.js`以`_.isString`守門後呼叫;`format`、`formatNamedParameters`無呼叫點(不刪除,只提出) | 不可達,不適用 | `unit-diaglog` R8(原始碼盤點) |
+| 15 | (已刪)`src/sql-string.js`三處`throw new Error(… + 值)` | mysql字串字面值改由`dialects.js`之`escMysql`自行組成後,該檔沒有使用者而刪除(2026-12-31) | 不適用 | `unit-diaglog` R8(原始碼盤點) |
 
-站點盤點由`unit-diaglog`〈R8〉以原始碼逐行鎖定:`diag(`呼叫恰2行、`pm.reject(`恰7行(5固定+1`invalid opt.directory`固定+1`diag.err`)、`throw`恰1行、`logErr(`於`auto-sequelize.js`恰3行(`failTables`、外鍵、描述表)且各接`callback(err)`、宣告字面值、`sql-string.js`之throw恰3處且不可達.新增站點須同步更新該測試與此表.
+站點盤點由`unit-diaglog`〈R8〉以原始碼逐行鎖定:`diag(`呼叫恰2行、`pm.reject(`恰7行(5固定+1`invalid opt.directory`固定+1`diag.err`)、`throw`恰1行、`logErr(`於`auto-sequelize.js`恰3行(`failTables`、外鍵、描述表)且各接`callback(err)`、宣告字面值、`src/`不得再出現`sql-string`.新增站點須同步更新該測試與此表.
 
 **(已修,2026-10-31 autoseq)** 原〈範圍外之觀察〉:`directory`指向既有檔案時`write()`內同步`fs.mkdirSync`拋`EEXIST`,成為`unhandledRejection`且promise永遠pending(2026-10-29 mig-autoseq實測,修前即如此)——已依R9修正.

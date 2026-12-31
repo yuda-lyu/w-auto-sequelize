@@ -125,17 +125,13 @@ describe('R8 站點全集(R-DIAG-01)', function() {
         assert.ok(/try\s*\{\s*auto = new AutoSequelize\(.*\)\s*\}\s*catch \(err\) \{\s*pm\.reject\(diag\.err\(err\)\)\s*return pm\s*\}/.test(code))
     })
 
-    it('R8 sql-string.js之throw站點(訊息含值)不可達: escape只在dialects.js之escMysql以字串守門後呼叫, auto-sequelize.js無SqlString, format與formatNamedParameters無呼叫點', function() {
-        assert.deepStrictEqual(linesOf('auto-sequelize.js', /\bSqlString\b/), [])
-        let ls = linesOf('dialects.js', /\bSqlString\./)
-        assert.strictEqual(ls.length, 1, ls.join('\n'))
-        assert.ok(/SqlString\.escape\(typeof v === 'string' \? v : String\(v\), null, 'mysql'\)/.test(ls[0]), ls[0])
-        let fns = fs.readdirSync(dirSrc).filter((n) => /\.(mjs|js)$/.test(n))
-        for (let n of fns) {
-            assert.ok(!/\bSqlString\.(format|formatNamedParameters)\b/.test(codeOf(n)), n)
+    it('R8 SQL字串字面值之跳脫只在dialects.js: src內無其他跳脫模組(SqlString), dialects.js與default-value.js無throw', function() {
+        for (let n of fs.readdirSync(dirSrc).filter((n) => /\.(mjs|js)$/.test(n))) {
+            assert.ok(!/\bSqlString\b|sql-string/i.test(codeOf(n)), n)
         }
-        //sql-string.js內之throw恰三處(escape非字串值、format非字串sql、formatNamedParameters缺值), 新增者須重新分類
-        assert.strictEqual(linesOf('sql-string.js', /\bthrow\b/).length, 3)
+        for (let n of ['dialects.js', 'default-value.js']) {
+            assert.deepStrictEqual(linesOf(n, /\bthrow\b/), [], n)
+        }
     })
 
     it('R8 getDiag宣告: secrets含帳號/密碼/sqlite路徑, codes為sqlite/mysql/mssql/sqlstate, nested為original/parent, safeKeys為stmt, types為Sequelize…類別名', function() {

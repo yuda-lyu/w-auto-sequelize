@@ -102,10 +102,16 @@ describe('unit-modelfile (R12 其餘方言: 描述表之注入與SQL逐字)', fu
             }
         })
 
-        it('U2 comment為空字串: 為空字串(不省略), 非字串之其他屬性值為其字串化(autoIncrement為"true")', async function() {
-            let { c } = await one('mysql', col('INT(11)', { comment: '', autoIncrement: true }))
+        it('U2 comment為空字串: 為空字串(不省略), 非字串之其他屬性值為其字串化(unique為"true"), autoIncrement之布林為布林', async function() {
+            let { c } = await one('mysql', col('INT(11)', { comment: '', unique: true, autoIncrement: true }))
             assert.strictEqual(c.comment, '')
-            assert.strictEqual(c.autoIncrement, 'true')
+            assert.strictEqual(c.unique, 'true')
+            assert.strictEqual(c.autoIncrement, true)
+            let { c: b } = await one('mssql', col('INT', { autoIncrement: false }))
+            assert.strictEqual(b.autoIncrement, false)
+            //非布林者(僅第三方describeTable可能給出)同其他屬性
+            let { c: s } = await one('mysql', col('INT(11)', { autoIncrement: 'x' }))
+            assert.strictEqual(s.autoIncrement, 'x')
         })
 
         it('U2 欄位描述之屬性名為任意文字(第三方describeTable額外給之鍵, 含__proto__): 逐字為模型檔之自有屬性名, 值為字串, 不成為程式碼', async function() {
@@ -147,10 +153,17 @@ describe('unit-modelfile (R12 其餘方言: 描述表之注入與SQL逐字)', fu
             }
         })
 
-        it('U3 mssql之N\'...\'字串字面值: 取其內容(單引號以\'\'表示)', async function() {
-            for (let [inp, exp] of [['N\'abc\'', 'abc'], ['N\'it\'\'s\'', 'it\'s'], ['N\'\'', ''], ['N\'使用者\'', '使用者'], ['N\'a\\b\'', 'a\\b']]) {
-                let { c } = await one('mssql', col('NVARCHAR(50)', { defaultValue: inp }))
-                assert.strictEqual(c.defaultValue, exp, inp)
+        it('U3 mssql、postgres之預設值原文為任意文字之字面值: 模型檔逐字為其內容, 不成為程式碼; 為任意SQL者為sequelize.literal之字串字面值', async function() {
+            for (let s of [...ALL, ...EXTRA]) {
+                let q = '\'' + s.replace(/'/g, '\'\'') + '\''
+                for (let [d, raw] of [['mssql', `(N${q})`], ['mssql', `(${q})`], ['postgres', `${q}::character varying`]]) {
+                    let { c } = await one(d, col('VARCHAR(255)', { defaultValue: 'd' }), { raw: { t: { c: ['character varying(255)', raw] } } })
+                    assert.strictEqual(c.defaultValue, s, `${d} ${JSON.stringify(raw)}`)
+                }
+                for (let [d, raw, exp] of [['mssql', `(f(${q}))`, `f(${q})`], ['postgres', `f(${q})`, `f(${q})`]]) {
+                    let { c } = await one(d, col('VARCHAR(255)', { defaultValue: 'd' }), { raw: { t: { c: ['character varying(255)', raw] } } })
+                    assert.deepStrictEqual(fix(c.defaultValue), fix({ literal: exp }), `${d} ${JSON.stringify(raw)}`)
+                }
             }
         })
 
@@ -204,24 +217,12 @@ describe('unit-modelfile (R12 其餘方言: 描述表之注入與SQL逐字)', fu
             assert.ok(Object.is(c.defaultValue, 0))
         })
 
-        it('U3 bit: mysql之bit(1)(b\'1\'為1, 其餘為0)與mssql之bit(((1))為1, 其餘為0)之預設值寫為字串1或0, 型別為BOOLEAN', async function() {
+        it('U3 bit: mysql之bit(1)(b\'1\'為1, 其餘為0)之預設值寫為字串1或0, 型別為BOOLEAN(mssql之bit見api-default之V1)', async function() {
             for (let [inp, exp] of [['b\'1\'', '1'], ['b\'0\'', '0'], ['x', '0']]) {
                 let { c } = await one('mysql', col('bit(1)', { defaultValue: inp }))
                 assert.strictEqual(c.defaultValue, exp, inp)
                 assert.strictEqual(c.type, 'DataTypes.BOOLEAN')
             }
-            for (let [inp, exp] of [['((1))', '1'], ['((0))', '0'], ['(1)', '0']]) {
-                let { c } = await one('mssql', col('bit', { defaultValue: inp }))
-                assert.strictEqual(c.defaultValue, exp, inp)
-                assert.strictEqual(c.type, 'DataTypes.BOOLEAN')
-            }
-        })
-
-        it('U3 mssql之(newid())不寫出defaultValue(UUID欄), 其餘mssql預設值照常', async function() {
-            let a = await one('mssql', col('uniqueidentifier', { defaultValue: '(newid())' }))
-            assert.ok(!hasOwn(a.c, 'defaultValue'))
-            let b = await one('mssql', col('nvarchar(10)', { defaultValue: '(abc)' }))
-            assert.strictEqual(b.c.defaultValue, '(abc)')
         })
     })
 
@@ -369,16 +370,17 @@ describe('unit-modelfile (R12 其餘方言: 描述表之注入與SQL逐字)', fu
             }
         })
 
-        it('U6 mysql與mariadb: 表名與資料庫名為字串字面值(單引號、雙引號、反斜線、換行、NUL皆跳脫), 逐字', async function() {
+        it('U6 mysql與mariadb: 表名與資料庫名為字串字面值, 不以反斜線跳脫(sql_mode含NO_BACKSLASH_ESCAPES與否皆為同一文字): 單引號加倍, 含反斜線者為UTF-8之十六進位, 逐字(未以真實伺服器驗證)', async function() {
             for (let dialect of ['mysql', 'mariadb']) {
                 for (let [t, d, et, ed] of [
                     ['users', 'db1', '\'users\'', '\'db1\''],
-                    ['o\'k', 'd\'b', '\'o\\\'k\'', '\'d\\\'b\''],
-                    ['o"k', 'd"b', '\'o\\"k\'', '\'d\\"b\''],
-                    ['a\\b', 'a\\b', '\'a\\\\b\'', '\'a\\\\b\''],
-                    ['a\nb', 'a\rb', '\'a\\nb\'', '\'a\\rb\''],
-                    ['a\u{0}b', 'a\tb', '\'a\\0b\'', '\'a\\tb\''],
-                    ['x\' OR \'1\'=\'1', 'x\' OR \'1\'=\'1', '\'x\\\' OR \\\'1\\\'=\\\'1\'', '\'x\\\' OR \\\'1\\\'=\\\'1\''],
+                    ['o\'k', 'd\'b', '\'o\'\'k\'', '\'d\'\'b\''],
+                    ['o"k', 'd"b', '\'o"k\'', '\'d"b\''],
+                    ['a\\b', '\\', '_utf8mb4 X\'615c62\'', '_utf8mb4 X\'5c\''],
+                    ['\\\' OR 1=1 -- ', '甲\\', '_utf8mb4 X\'5c27204f5220313d31202d2d20\'', '_utf8mb4 X\'e794b25c\''],
+                    ['a\nb', 'a\rb', '\'a\nb\'', '\'a\rb\''],
+                    ['a\u{0}b', 'a\tb', '\'a\u{0}b\'', '\'a\tb\''],
+                    ['x\' OR \'1\'=\'1', 'x\' OR \'1\'=\'1', '\'x\'\' OR \'\'1\'\'=\'\'1\'', '\'x\'\' OR \'\'1\'\'=\'\'1\''],
                     ['a b', 'a-b', '\'a b\'', '\'a-b\''],
                     ['使用者', '資料庫', '\'使用者\'', '\'資料庫\''],
                 ]) {
@@ -389,6 +391,8 @@ describe('unit-modelfile (R12 其餘方言: 描述表之注入與SQL逐字)', fu
                     assert.ok(m, `${dialect} 查詢形狀不符: ${JSON.stringify(w)}`)
                     assert.strictEqual(m[1], et, `${dialect} 表名 ${JSON.stringify(t)}`)
                     assert.strictEqual(m[2], ed, `${dialect} 資料庫名 ${JSON.stringify(d)}`)
+                    //整句查詢(固定文字亦同)不含反斜線
+                    assert.ok(!sql.includes('\\'), JSON.stringify(sql))
                 }
             }
         })
@@ -408,7 +412,7 @@ describe('unit-modelfile (R12 其餘方言: 描述表之注入與SQL逐字)', fu
                 ['使用者', '\'使用者\''],
             ]) {
                 let sql = await fkSql('postgres', t, 'db1')
-                assert.ok(sql.endsWith(`WHERE o.conrelid = (SELECT t.oid FROM pg_class t INNER JOIN pg_namespace n ON n.oid = t.relnamespace WHERE n.nspname = 'public' AND t.relname = ${e})`), `${JSON.stringify(t)}: ${JSON.stringify(sql.slice(-80))}`)
+                assert.ok(sql.endsWith(`WHERE o.conrelid = (SELECT t.oid FROM pg_class t INNER JOIN pg_namespace n ON n.oid = t.relnamespace WHERE n.nspname = 'public' AND t.relname = ${e}) ORDER BY (o.contype = 'f'), k.ord DESC, o.oid`), `${JSON.stringify(t)}: ${JSON.stringify(sql.slice(-120))}`)
             }
         })
 
@@ -457,7 +461,7 @@ describe('unit-modelfile (R12 其餘方言: 描述表之注入與SQL逐字)', fu
             assert.strictEqual(dialects.sqlite.getForeignKeysQuery(5, 'db1'), 'PRAGMA foreign_key_list("5");')
             assert.strictEqual(dialects.sqlite.getForeignKeysQuery(true, 'db1'), 'PRAGMA foreign_key_list(true);')
             assert.match(dialects.mysql.getForeignKeysQuery(5, 6), /K\.TABLE_NAME = '5'\s+AND K\.CONSTRAINT_SCHEMA = '6';$/)
-            assert.ok(dialects.postgres.getForeignKeysQuery(5, 6).endsWith('n.nspname = \'6\' AND t.relname = \'5\')'))
+            assert.ok(dialects.postgres.getForeignKeysQuery(5, 6).includes('n.nspname = \'6\' AND t.relname = \'5\')'))
             assert.ok(dialects.mssql.getForeignKeysQuery(5, 6).endsWith('ccu.TABLE_SCHEMA = \'6\' AND ccu.TABLE_NAME = \'5\''))
         })
     })
@@ -606,15 +610,10 @@ describe('unit-modelfile (R12 其餘方言: 描述表之注入與SQL逐字)', fu
         //同步拋錯若逃出回呼, callback不會被呼叫而懸置: 以較短之時限使其現形為失敗
         this.timeout(15000)
 
-        it('U9 bit之非字串預設值(僅第三方describeTable可能給出; 與修前相同): mysql之bit(1)與mssql之bit寫為數字0(不經一般數字之字面值), 型別為BOOLEAN, 不拋錯', async function() {
+        it('U9 bit之非字串預設值(僅第三方describeTable可能給出): mysql之bit(1)寫為數字0(不經一般數字之字面值), 型別為BOOLEAN, 不拋錯', async function() {
             for (let v of [1, true, 0]) {
                 let { c } = await one('mysql', col('bit(1)', { defaultValue: v }))
                 assert.strictEqual(c.defaultValue, 0, `mysql ${v}`)
-                assert.strictEqual(c.type, 'DataTypes.BOOLEAN')
-            }
-            for (let v of [1, 0]) {
-                let { c } = await one('mssql', col('bit', { defaultValue: v }))
-                assert.strictEqual(c.defaultValue, 0, `mssql ${v}`)
                 assert.strictEqual(c.type, 'DataTypes.BOOLEAN')
             }
         })

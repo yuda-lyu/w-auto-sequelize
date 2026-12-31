@@ -205,7 +205,7 @@ Every failure rejects the promise; none is only logged. The promise never stays 
 | a table name cannot be used as a file name (it contains a path separator, is `.` or `..`, is empty, contains NUL, or, when the package runs on Windows, contains `<>:"\|?*` or a control character; judged by `isFileName` of wsemi (so the same database can pass on Linux and be rejected on Windows), on the name that would be written, so `camelCaseForFileName` is taken into account) | the fixed string `invalid table name: not usable as a file name (m of n tables, first at index i), no model file written`; the name itself is not echoed. The whole batch is rejected before the directory is created, so no file is written. Not checked when `opt.directory` is empty (only the result is returned) |
 | the list of tables holds the same table name in more than one schema (mssql without `opt.schema`: its list covers every schema of the database; with `opt.schema`, and for the other dialects, the list covers one schema only) | the fixed string `invalid table list: the same table name is in more than one schema, no model file written`; the name itself is not echoed. Raised before the directory is created, and also when `opt.directory` is empty |
 | the database driver package is missing, or sequelize throws while the instance is created | the exception, **rejected** (it used to be thrown synchronously), after `diag.err` |
-| the list of tables cannot be read, a table cannot be described, or the foreign keys or the precision of the decimal columns cannot be read (wrong host or login, unreachable file, no permission, …) | the error of the back end (the first failing step stops the run; the foreign keys are read before the tables are described); no model file is written and the connection is closed. The diagnostic output (`tables catch`, `foreign keys catch`) is still written before the promise rejects |
+| the list of tables cannot be read, a table cannot be described, or the foreign keys, the precision of the decimal columns or the default expressions cannot be read (wrong host or login, unreachable file, no permission, …) | the error of the back end (the first failing step stops the run; the foreign keys are read before the tables are described); no model file is written and the connection is closed. The diagnostic output (`tables catch`, `foreign keys catch`) is still written before the promise rejects |
 | the precision query of postgres or mssql returns nothing for a decimal column (for example, the login may not see it) | the fixed string `invalid precision list: no precision found for a decimal column, no model file written`; the name of the column is not echoed |
 | `opt.directory` cannot be created (it is an existing file, a parent of it is a file, no permission) | the error of the file system: `code` (`EEXIST`, `ENOTDIR`, `EACCES`, …) and `path` are kept, the message holds the system call and the path only |
 | a model file cannot be written | the error of the file system. The files of the other tables are still written, and the promise rejects only after all of them have ended; when several files fail, the error is that of the first one in the order of the table names |
@@ -215,6 +215,8 @@ The promise settles (resolves or rejects) only **after the connection it opened 
 The fixed strings are built by this package and are never altered. A value that comes from outside — the errors above, or the exception sequelize throws synchronously while the instance is created (for example a missing driver package; it is rejected, not thrown) — passes `diag.err` of wsemi before it is rejected: when it holds no credential it is the **same object**, otherwise it is a copy of the same class with the credentials replaced by `***` (the message, the stack and the own properties, for example the `path` of a model file whose name contains the password). The returned value of the promise has no per-item `err` field (`{ tables, foreignKeys }` only).
 
 An empty `opt.directory` (`null` or `''`) means "do not create a directory and do not write model files": only the result is returned. No other value means that; when the option is not given, the default `./models` is used.
+
+A relative `opt.directory`, and for sqlite a relative `opt.storage` (or `opt.database` when it is the path of the file), is resolved against the working directory **at the moment of the call**: a later `process.chdir` does not change which file is read or where the model files are written. `:memory:` stays the in-memory database of sqlite.
 
 The table names in the returned `tables` and `foreignKeys` are sorted by character code (`B` before `a`), whatever the database and the timing of the queries; a name that looks like an integer (`10`) comes first, in numeric order, because JavaScript objects keep such keys that way. The columns of a table keep their order in the database, with two exceptions: columns whose names look like integers come first, in numeric order, for the same reason; and a column called `__proto__` comes last (for sqlite, such a table cannot be described at all, see "Not changed" below).
 
@@ -253,6 +255,53 @@ catch (err) {
 }
 ```
 
+### Default values
+
+The rule: when a row is added with the model and the column is not given, the stored value is the one the database itself would store. For sqlite, postgres and mssql the default is judged by the text the database keeps for it, for postgres and mssql with one more query per table that has a default.
+
+| Default in the database | sqlite | postgres | mssql |
+|---|---|---|---|
+| text or a number | a string: `'abc'`, `'5'` | the same | the same, without the outer parentheses and the `N` prefix |
+| `NULL` | not written | not written | not written |
+| a function, a keyword or an expression | `sequelize.literal('CURRENT_TIMESTAMP')`, `sequelize.literal('(1+2)')`, `sequelize.literal('x\'4142\'')` | `sequelize.fn('now')` for a name with `()`, otherwise `sequelize.literal('(1 + 2)')` | `sequelize.literal('getdate()')` |
+| text or a number that would be stored as another value when it is written as a string | `sequelize.literal`, for example text in a `datetime`, JSON or floating point column, `1.50` in a text column | `sequelize.literal`, for example text in a `timestamp`, JSON or array column, a number with a fraction in an integer column | `sequelize.literal`, for example a number in a `money`, binary or `sql_variant` column, text in a `datetime2` column |
+| cannot be sent with an `INSERT` | not written, see below | not written, see below | not written, see below |
+
+A default that cannot be sent with an `INSERT` is left out, with a comment in the model file, and the column is written with `allowNull: true` so that sequelize lets the row through and the database fills the value in: `newsequentialid()` and a default bound with `sp_bindefault` (mssql), and an expression that holds `$name` or `$$` (sequelize would take it for a bind parameter). The returned `tables` keep the `allowNull` of the database.
+
+The `defaultValue` in the returned `tables` is the content for text, `null` for `NULL` and the expression as the database keeps it for the rest.
+
+For mysql and mariadb the default is judged by the shape of the text that sequelize gives: a name with `()` is `sequelize.fn`, a fixed date keyword in a date or time column and `b'101'` in a `bit(n)` column are `sequelize.literal`, everything else is a string. Text values and names in queries do not depend on the backslash as an escape character (`NO_BACKSLASH_ESCAPES`). mysql and mariadb are checked with the text of the queries and with given table descriptions, not against a real server.
+
+### Other column types
+
+| Column in the database | Type in the model file |
+|---|---|
+| `money` (sqlite, mssql) | `DataTypes.DECIMAL(19, 4)` |
+| `smallmoney` | `DataTypes.DECIMAL(10, 4)` |
+| `smalldatetime` | `DataTypes.DATE` |
+| `float(7,4)`, `double(10,2)` (mysql, mariadb) | `DataTypes.FLOAT(7, 4)`, `DataTypes.DOUBLE(10, 2)`, with `.UNSIGNED` and `.ZEROFILL` when declared |
+| `integer[]`, `varchar(20)[]`, `numeric(10,2)[]`, `uuid[]` (postgres) | `DataTypes.ARRAY(DataTypes.INTEGER)`, …; `integer[][]` is `DataTypes.ARRAY(DataTypes.ARRAY(DataTypes.INTEGER))` |
+| `citext`, `geometry` (postgres) | `DataTypes.CITEXT`, `DataTypes.GEOMETRY` |
+| `bit` (mssql), `bit(1)` (mysql, mariadb, sqlite) | `DataTypes.BOOLEAN` |
+| `bit(n)`; `bit(1)` and `money` of postgres; an array of enum, bit, interval, range or `bytea` elements; another type made by a user or an extension | the name of the type, as a string |
+
+`.UNSIGNED` and `.ZEROFILL` are written for mysql and mariadb only.
+
+A **generated column of sqlite** is in the model file with a comment and `allowNull: true`. Do not give it a value: sqlite computes it, and refuses a row that has one.
+
+A **foreign key of more than one column** has `references` on each of its columns. For a `serial` (postgres) or identity (mssql) primary key that is also a foreign key, both `autoIncrement: true` and `references` are written.
+
+### Known limitations: default values and types
+
+- mssql `datetime` and `smalldatetime`: sequelize sends a `Date` with a time zone offset, which SQL Server refuses for these two types (`Conversion failed when converting date and/or time from character string`). The default of the database works; a value has to be given as `sequelize.literal('\'2021-02-03T04:05:00\'')`. `datetime2` and `datetimeoffset` accept a `Date`.
+- A type that is written as a string is not converted by sequelize. `bit(n)` of postgres takes and gives text of `0` and `1`; an array of enum, bit or interval elements can be added with `create` but not with `bulkCreate` (postgres rejects it), and `bytea[]` with neither.
+- postgres, values that are read back in another form: `money` is text with a currency sign (`$7.50`), `interval` is an object (`{ days: 2 }`), the elements of a `numeric` array are strings, and a `Date` stored in a `timestamp` column without time zone comes back shifted by the offset of the local time zone (`timestamptz` does not).
+- A `uuid` (postgres) or `uniqueidentifier` (mssql) column is written as `DataTypes.UUIDV4`, and an `interval` column of postgres as `DataTypes.INTEGER`. Rows can be read and added; a table cannot be created from such a model with `sync`.
+- postgres: sequelize needs the package `pg-hstore` for a value in an `hstore` column.
+- A generated column of the other dialects, an identity column of postgres, and a `boolean` column of postgres whose default is an expression are described by sequelize without a default. When such a column is `NOT NULL`, sequelize rejects a row without it (`notNull Violation`): change `allowNull` to `true` in the generated file.
+- sqlite: a table with an index on an expression cannot be described by sequelize, and the run rejects.
+
 ### mariadb: one model per table (fixed after 1.0.125)
 
 For mariadb, sequelize lists the tables as `{ tableName, schema }` objects. Up to 1.0.125 the package did not take the name out of them: all tables were merged into one `[object Object]` model (one file, holding the columns of one table only), no foreign keys were reported, and the promise still resolved. Now every table gets its own model file and its foreign keys, as with the other dialects. `schema` is not used: the mariadb table list is limited to `opt.database`. Model files written for mariadb by an earlier version have to be generated again; delete `[object Object].js`, it is not overwritten.
@@ -260,6 +309,48 @@ For mariadb, sequelize lists the tables as `{ tableName, schema }` objects. Up t
 ### Known limitation: a table without a primary key that has a column named `id`
 
 The model file is written as the database describes the table, without a `primaryKey`. Sequelize itself refuses to load such a model (`A column called 'id' was added to the attributes of … but not marked with 'primaryKey: true'`). Give the table a primary key, or add `primaryKey: true` to that column in the generated file when its values are unique. Tables without a primary key whose columns have other names load normally, and Sequelize then assumes an `id` column of its own: call `Model.removeAttribute('id')` before querying.
+
+### Breaking changes: default values, types, generated columns, relative paths (after 1.0.132)
+
+Generate the model files again to get these changes. Columns that are not listed are written as before.
+
+What is different in the model files, `defaultValue`:
+
+| Column | Written before | Written now |
+|---|---|---|
+| mssql, a default that is a function, a keyword or an expression | `'(getdate())'` as a string; `newid()` was not written | `sequelize.literal('getdate()')`, `sequelize.literal('newid()')` |
+| mssql, a default that is a number | `'((5))'` | `'5'` (`sequelize.literal('5.25')` in a `money`, binary or `sql_variant` column, and for a number with a fraction in an integer column) |
+| mssql, a default that is `N'…'`, text that holds a quote, or text that looks like `now()` | `'(N…'`; the text without its quotes; `sequelize.fn` | the text |
+| mssql, text in a `datetime`, `datetime2`, `smalldatetime` or `datetimeoffset` column, and in a `date` column when it is not `YYYY-MM-DD` | a string | `sequelize.literal` |
+| mssql, `NULL`; `newsequentialid()`; a default bound with `sp_bindefault` | a string | not written; the last two with a comment and `allowNull: true` |
+| sqlite, a keyword (`CURRENT_TIMESTAMP`, `TRUE`), an expression or `x'4142'` | a string (a date keyword in a date or time column: `sequelize.literal`) | `sequelize.literal` |
+| sqlite, a function without arguments, such as `(random())` | `sequelize.fn('random')` | `sequelize.literal('(random())')` |
+| sqlite, text in a `datetime`, `timestamp`, JSON or floating point column, and in a `date` column when it is not `YYYY-MM-DD`; a number such as `1.50` or `+3` in a text column; a number in a `blob` column | a string | `sequelize.literal` |
+| postgres, an expression, a keyword or a function with arguments | the text without its quotes and casts, as a string | `sequelize.literal` with the expression |
+| postgres, text that holds `'` or `::`, or looks like `now()` | the text without its quotes and from `::` on cut off; `sequelize.fn` | the text |
+| postgres, text in a `timestamp`, JSON or array column; a number with a fraction in an integer column | a string | `sequelize.literal`, for text with the cast |
+| mysql and mariadb, `b'101'` in a `bit(n)` column | a string | `sequelize.literal('b\'101\'')` |
+
+What is different in the model files, `type`:
+
+| Column | Written before | Written now |
+|---|---|---|
+| `money` (sqlite, mssql), `smallmoney`, `smalldatetime` | the name of the type, as a string | `DataTypes.DECIMAL(19, 4)`, `DataTypes.DECIMAL(10, 4)`, `DataTypes.DATE` |
+| `float(M,D)`, `double(M,D)` of mysql and mariadb | `DataTypes.FLOAT`; the name of the type, as a string | `DataTypes.FLOAT(M, D)`, `DataTypes.DOUBLE(M, D)` |
+| an array of postgres | `"ARRAY"` | `DataTypes.ARRAY(…)`, or the name of the type (`"mood[]"`) when its elements have no counterpart |
+| a type of postgres made by a user or an extension that is not an enum | `DataTypes.ENUM()` | the name of the type, as a string; `DataTypes.CITEXT` and `DataTypes.GEOMETRY` for these two |
+| `bit(1)` of postgres | `DataTypes.BOOLEAN` | `"BIT(1)"` |
+| an integer or decimal column of sqlite declared with `UNSIGNED` or `ZEROFILL` | with `.UNSIGNED` and `.ZEROFILL` | without them |
+
+And the rest:
+
+- **postgres: every column of a foreign key of more than one column has `references`**, and `foreignKeys` holds each of them. Before, only the first column did.
+- **`autoIncrement: true` is written once, as a boolean** (mssql, mysql, mariadb). Before, a line `autoIncrement: "true"` came with it.
+- **postgres: a `serial` primary key that is also a foreign key has `autoIncrement: true`** and no `nextval(…)` default.
+- **sqlite: generated columns are in the model files and in the returned `tables`** (see "Other column types" above). Before, they were not listed. What to do: code that writes every attribute of a model has to leave them out.
+- **The returned `tables`**: `type` of an array of postgres is `INTEGER[]` instead of `ARRAY`, and that of a type made by a user is its name instead of `USER-DEFINED`; `defaultValue` of sqlite, postgres and mssql is the content of the text or the expression as the database keeps it (`((5))`, `'a'::text || 'b'`).
+- **A relative `opt.directory` and a relative path of a sqlite file are resolved at the moment of the call.** Before, they were resolved when the file was opened or written. The messages of the file system for `opt.storage` hold the absolute path.
+- **typescript (`typescript` option of the inner class, not available through this function)**: the types in `db.d.ts` follow the `type` of the column.
 
 ### Breaking changes: decimal precision, schemas, default values, `eslint` (after 1.0.131)
 
@@ -304,7 +395,7 @@ Before (1.0.52 and earlier) a failed step was only printed, and one failure neve
 Names, types, defaults, comments and enum values that come from the database are **data**: whatever they contain, they can no longer become code in a model file. Output for ordinary names and values is byte for byte the same as before (checked with a comparison over the existing fixtures and every type branch; the differences are the ones listed here). What changes for users:
 
 - **Every piece of database text written into a model file goes through one function that makes a JavaScript string literal** (a thin wrapper of `cvJsStr` and `cvJsKey` of [wsemi](https://github.com/yuda-lyu/wsemi), which owns the escape rules; table and column names, camelCase names, foreign key targets, enum values, types that cannot be mapped, comments, defaults, `additional` values, `tableName`, `singular`, `plural`). Backslash, the quote in use, control characters (newline and NUL included), U+2028, U+2029, bidirectional controls and lone surrogates are escaped. Names that contain quotes are **not rejected**: they are written correctly. A table or a column called `__proto__` or `constructor` is kept in the model file and in the returned `tables` (it used to be lost or to change the prototype).
-- **A default value is code only when it has the shape `identifier()`** (the identifier holds only ASCII letters, digits, `_` and `$`; dots allowed, nothing inside the parentheses): it is written as `sequelize.fn('name')`, whatever the type of the column (`now()` is `sequelize.fn('now')`). The fixed keywords `current_timestamp`, `current_date`, `current_time`, `localtime` and `localtimestamp` (upper or lower case, by themselves or inside one pair of parentheses) are written as `sequelize.literal('…')` when the type of the column is `smalldatetime` or starts with `date`, `time` or `timestamp` (for sqlite, `localtime` and `localtimestamp` are not keywords and stay strings). **Everything else is a string, verbatim.** Before, a default whose text looked like `sequelize.x(…)` was written as code, surrounding double quotes were trimmed, a leading `N` was cut from any default, and the text went through the SQL escape: a default of `"abc"` is now `'"abc"'`, `Nancy` stays `Nancy`; only the mssql form `N'…'` loses its `N`. For sqlite a default that is a quoted literal (single quotes, double quotes, backticks or square brackets) is always text (`'x()'` is the string `x()`); the single quotes inside it are kept (sqlite's describe step used to delete them all). A default that contains a backslash (such as the path `C:\temp`) is written with the backslash escaped, so the model file holds the same text; before, it was written raw and `\t` became a tab when the model file was loaded.
+- **A default value is code only when it has the shape `identifier()`** (after 1.0.132 this holds for mysql and mariadb; for sqlite, postgres and mssql see "Default values" above) (the identifier holds only ASCII letters, digits, `_` and `$`; dots allowed, nothing inside the parentheses): it is written as `sequelize.fn('name')`, whatever the type of the column (`now()` is `sequelize.fn('now')`). The fixed keywords `current_timestamp`, `current_date`, `current_time`, `localtime` and `localtimestamp` (upper or lower case, by themselves or inside one pair of parentheses) are written as `sequelize.literal('…')` when the type of the column is `smalldatetime` or starts with `date`, `time` or `timestamp` (for sqlite, `localtime` and `localtimestamp` are not keywords and stay strings). **Everything else is a string, verbatim.** Before, a default whose text looked like `sequelize.x(…)` was written as code, surrounding double quotes were trimmed, a leading `N` was cut from any default, and the text went through the SQL escape: a default of `"abc"` is now `'"abc"'`, `Nancy` stays `Nancy`; only the mssql form `N'…'` loses its `N`. For sqlite a default that is a quoted literal (single quotes, double quotes, backticks or square brackets) is always text (`'x()'` is the string `x()`); the single quotes inside it are kept (sqlite's describe step used to delete them all). A default that contains a backslash (such as the path `C:\temp`) is written with the backslash escaped, so the model file holds the same text; before, it was written raw and `\t` became a tab when the model file was loaded.
 - **`comment`, `autoIncrement` and the other attributes that are not the type no longer pass the type map**: a comment that reads `integer` is a string, not `DataTypes.INTEGER`. An empty declared type (sqlite) is written as `type: ""`.
 - **Names in queries are escaped for the dialect** (foreign key queries, the table list of postgres with a schema, `PRAGMA` of sqlite): names with spaces, hyphens, dots, quotes or reserved words (`order`) work. mssql used to delete the quotes of a name and so asked for another table. Ordinary names give the same SQL as before.
 - **Options are read once with `getOptReader` and never written back.** An unreadable `opt`, a `database`, `username`, `password`, `host` or `storage` that is given but is not a string, a `dialect` outside the five supported ones and a `port` that is not an integer from 1 to 65535 now reject with the fixed strings in the table above (the value is not echoed). A numeric string such as `'3306'` is still a valid `port` and is passed to sequelize as a number. A missing or empty `database`, `username`, `password`, `dialect` and `port` keep their `need <key>` strings.
@@ -312,7 +403,7 @@ Names, types, defaults, comments and enum values that come from the database are
 - **A failure while closing the connection is ignored**: it neither changes the result (the model files, or the error that was already found) nor becomes an `unhandledRejection` that ends the process.
 - **A table name that cannot be a file name rejects the whole batch** (see the table above) instead of writing outside the output directory or failing in the middle of the batch.
 
-Not changed, and reported here because they are limits of sequelize itself: for sqlite, sequelize cannot describe a column called `__proto__` or a table whose name contains a backtick, and the run rejects (nothing is written); two tables whose names differ only by case collide as files on Windows; with `camelCaseForFileName` two names can map to the same file; sequelize reads a postgres or mssql default and rewrites it (casts and quotes removed) before this package sees it, so a text default that looks like `task()` is written as `sequelize.fn('task')` there; sequelize hides the generated columns of sqlite; a table name whose file name with `.js` is longer than the file system allows (255 characters on Windows) passes the file name check but cannot be written (the run rejects with the file system error, after the files of the other tables were written).
+Not changed, and reported here because they are limits of sequelize itself: for sqlite, sequelize cannot describe a column called `__proto__` or a table whose name contains a backtick, and the run rejects (nothing is written); two tables whose names differ only by case collide as files on Windows; with `camelCaseForFileName` two names can map to the same file; a mysql or mariadb text default that looks like `task()` is written as `sequelize.fn('task')`, because the description of these two does not tell text from a function; a table name whose file name with `.js` is longer than the file system allows (255 characters on Windows) passes the file name check but cannot be written (the run rejects with the file system error, after the files of the other tables were written).
 
 ### Breaking changes: shared diagnostic module (wsemi)
 

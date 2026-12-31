@@ -88,6 +88,22 @@ function dialectTables(dialect, kind = 'matrix') {
 }
 
 
+//rawRows, 型別全名與預設值原文之查詢(postgres、mssql, 見dialects之getColumnsQuery)之回傳: 由欄位描述desc組成, 預設值為函數、數字、關鍵字與已含括號者原樣, 其餘為字串字面值
+function rawRows(dialect, desc, sql) {
+    let t = Object.keys(desc).find((k) => sql.includes(`'${k}'`))
+    return Object.entries(desc[t]).filter(([, c]) => typeof c.defaultValue === 'string' || /^(ARRAY|USER-DEFINED)$/.test(c.type)).map(([k, c]) => {
+        let s = typeof c.defaultValue === 'string' ? c.defaultValue : null
+        if (s !== null && !/^(\(.*\)|-?\d+|[\w.]+\(\)|current_\w+)$/i.test(s)) {
+            s = `'${s.replace(/'/g, '\'\'')}'${dialect === 'postgres' ? '::character varying' : ''}`
+        }
+        if (s !== null && dialect === 'mssql' && s[0] !== '(') {
+            s = `(${s})`
+        }
+        return { column_name: k, column_type: { 'ARRAY': 'integer[]', 'USER-DEFINED': 'addr' }[c.type] || c.type.toLowerCase(), column_default: s }
+    })
+}
+
+
 //dialectFks, 單一方言之外鍵查詢回傳(依方言之欄位形狀; 以sql內之表名分派)
 function dialectFks(dialect, sql) {
     let which = ['users', 'orders', 'items'].find((t) => sql.indexOf('\'' + t + '\'') >= 0) || null
@@ -292,6 +308,9 @@ async function runCorpus(srcRoot, root) {
             auto.queryInterface.describeTable = (t) => Promise.resolve(JSON.parse(JSON.stringify(desc[t])))
             seq.query = (sql) => {
                 sqls.push(sql)
+                if (sql.includes(' AS column_default ')) {
+                    return Promise.resolve(rawRows(dialect, desc, sql))
+                }
                 //小數欄之精度查詢(postgres、mssql): 只有名稱之小數型別皆為(10,2)
                 if (/numeric_precision/.test(sql)) {
                     return Promise.resolve(Object.values(desc).flatMap((t) => Object.keys(t)).map((k) => ({ column_name: k, numeric_precision: 10, numeric_scale: 2 })))

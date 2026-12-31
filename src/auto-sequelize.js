@@ -10,9 +10,11 @@ let _ = require('lodash')
 let tsHelper = require('./ts-helper')
 //寫入模型檔之外來文字之單一出口(rulebook R12): 資料庫內之名稱、型別、預設值、註解、列舉值只是資料, 寫入模型檔之每一段外來文字一律經js-str之函數
 let { jsStr, jsKey, jsProp, jsVal, jsEnum, jsPlain, jsLen, jsDec, isFnDefault, parseEnum } = require('./js-str')
+let { readSqlite, readMssql, readPostgres, keepsString } = require('./default-value')
 //wsemi之函數(ESM之default匯出, 取法同js-str.js)
 let isstr = require('wsemi/src/isstr.mjs').default
 let isfun = require('wsemi/src/isfun.mjs').default
+let isday = require('wsemi/src/isday.mjs').default
 let rep = require('wsemi/src/rep.mjs').default
 let strdelright = require('wsemi/src/strdelright.mjs').default
 let setOwnKey = require('wsemi/src/setOwnKey.mjs').default
@@ -100,66 +102,102 @@ function isDateLiteral(s) {
 }
 
 
-//RE_MSSQL_N, mssql之N'...'字串字面值(單引號以''表示)
-let RE_MSSQL_N = /^N'((?:[^']|'')*)'$/
+//KNOWN, 已依資料庫之原文判讀之預設值(default-value.js所給之{ kind, val, sql }), 以欄位描述物件為鍵: describeTable所給之文字已被刪去引號與轉型, 分不出文字與運算式;
+//sqlite、postgres、mssql之預設值皆在此, mysql與mariadb依描述之形狀判斷(見renderDefault)
+let KNOWN = new WeakMap()
 
-//RE_SQLITE_QUOTED, sqlite之預設值原文中實際值為其內容者: '...'、"..."、`...`(引號加倍表示一個)與[...]; 後三者於sqlite為識別字之寫法, 作為預設值時亦為文字
-let RE_SQLITE_QUOTED = /^(?:'((?:[^']|'')*)'|"((?:[^"]|"")*)"|`((?:[^`]|``)*)`|\[([^\]]*)\])$/
+//USER_TYPES, 型別為使用者或擴充套件所定義而非列舉之欄位描述物件(postgres): 其型別名稱不經型別對照表, 以免與內建型別之名稱起首相同者被誤認
+let USER_TYPES = new WeakSet()
 
-//RE_SQLITE_LOCAL, sqlite沒有localtime、localtimestamp這兩個關鍵字, 作為預設值時為文字
-let RE_SQLITE_LOCAL = /^(localtime|localtimestamp)$/i
+//GENERATED, sqlite之生成欄(值由資料庫計算)之欄位描述物件
+let GENERATED = new WeakSet()
 
 
-//sqliteText, sqlite之預設值原文為文字者回傳其內容, 不是文字(數字、關鍵字、運算式)者回傳null
-function sqliteText(o) {
-    let m = RE_SQLITE_QUOTED.exec(o)
-    if (m === null) {
-        return RE_SQLITE_LOCAL.test(o) ? o : null
-    }
-    if (m[1] !== undefined) {
-        return m[1].replace(/''/g, '\'')
-    }
-    if (m[2] !== undefined) {
-        return m[2].replace(/""/g, '"')
-    }
-    return m[3] !== undefined ? m[3].replace(/``/g, '`') : m[4]
+//setKnown, 記下一欄之預設值判讀結果, 並更正描述內之預設值: 文字為其內容, NULL為null, 其餘為原文
+function setKnown(fd, known, raw) {
+    KNOWN.set(fd, known)
+    fd.defaultValue = known.kind === 'text' ? known.val : (known.kind === 'null' ? null : raw)
 }
 
 
-//TEXT_DEFAULTS, 已確知為字串(而非函數呼叫或關鍵字)之預設值所屬欄位描述物件: sqlite之describeTable只給去除單引號後之文字, 無法分辨預設值'x()'(字串)與x()(函數呼叫),
-//由fixSqliteDefaults依PRAGMA table_info之原文(見sqliteText)標記; 其餘方言之描述資訊本身不含此分辨, 依形狀判斷(識別字加()為函數呼叫)
-let TEXT_DEFAULTS = new WeakSet()
+//keepsText, 文字s寫成字串而由模型寫入時, 是否即為s: DATE、JSON、JSONB、ARRAY會轉換所給之字串, DATEONLY只保留日期(YYYY-MM-DD), 浮點數型別把不是數字者存成NaN
+function keepsText(typeExpr, s) {
+    if (/^DataTypes\.(DATE|JSONB?|ARRAY)\b/.test(typeExpr)) {
+        return false
+    }
+    if (/^DataTypes\.DATEONLY\b/.test(typeExpr)) {
+        return isday(s)
+    }
+    return !/^DataTypes\.(FLOAT|REAL|DOUBLE)\b/.test(typeExpr) || isFinite(s)
+}
 
 
-//renderDefault, 預設值之寫法: 回傳寫入模型檔之運算式文字, 回傳null者不寫出該屬性;
-//呼叫式(sequelize.fn)與日期關鍵字(sequelize.literal)由本函數依預設值之形狀決定(識別字加()、日期與時間型別之固定關鍵字), 其餘一律為字串字面值(jsStr), 預設值之內容永遠不會成為程式碼; isText為true者(已確知為字串)一律為字串
-function renderDefault(defaultVal, typeLower, dialect, isText) {
+//RE_BIND, SQL內會被sequelize當成綁定參數而改寫之處($$、$名稱, 同sequelize之判準)
+let RE_BIND = /\B\$[$\w]/
+
+//DB_FILLS, renderKnown之回傳值: 只能由資料庫自行填入, 模型不寫出預設值
+let DB_FILLS = ''
+
+
+//renderKnown, 已依原文判讀之預設值之寫法(rulebook R22), 使以模型新增一列時所存之值與資料庫自己之預設值相同:
+//文字與數字為字串, 寫成字串即會存成他值者與其餘SQL為sequelize.literal(postgres之識別字加()為sequelize.fn); NULL為null(不寫出);
+//不能用於INSERT者與會被sequelize改寫者為DB_FILLS
+function renderKnown(known, type, typeExpr, dialect) {
+    let { kind, val, sql } = known
+    if (kind === 'null') {
+        return null
+    }
+    if (kind === 'auto') {
+        return DB_FILLS
+    }
+    if (kind === 'num' && dialect === 'mssql' && type.toLowerCase() === 'bit') {
+        return jsStr(Number(val) === 0 ? '0' : '1')
+    }
+    if (kind !== 'sql' && keepsText(typeExpr, val) && keepsString(dialect, type, known)) {
+        return jsStr(val)
+    }
+    if (RE_BIND.test(sql)) {
+        return DB_FILLS
+    }
+    if (dialect === 'postgres' && isFnDefault(sql)) {
+        return 'sequelize.fn(' + jsStr(sql.replace(/\(\)$/, '')) + ')'
+    }
+    return 'sequelize.literal(' + jsStr(sql) + ')'
+}
+
+
+//RE_MYSQL_BITS, mysql、mariadb之位元預設值(如b'101')
+let RE_MYSQL_BITS = /^b'[01]*'$/
+
+
+//renderDefault, 沒有原文可判讀者(mysql、mariadb)之預設值寫法: 回傳寫入模型檔之運算式文字, 回傳null者不寫出該屬性;
+//呼叫式(sequelize.fn)與日期關鍵字(sequelize.literal)由本函數依預設值之形狀決定(識別字加()、日期與時間型別之固定關鍵字), 其餘一律為字串字面值(jsStr), 預設值之內容永遠不會成為程式碼
+function renderDefault(defaultVal, typeLower, dialect) {
     if (defaultVal === null || defaultVal === undefined) {
         return null
     }
 
-    //bit, mysql(含mariadb)之bit(1)與mssql之bit以1或0(寫成字串'1'、'0')表示; 其餘方言之bit(1)同其他型別, 為資料庫所給之值
+    //bit(1), 以1或0(寫成字串'1'、'0')表示
     let bitVal = null
-    if ((dialect === 'mysql' || dialect === 'mariadb') && typeLower === 'bit(1)') {
+    if (isMysql(dialect) && typeLower === 'bit(1)') {
         bitVal = defaultVal === 'b\'1\'' ? '1' : '0'
-    }
-    else if (dialect === 'mssql' && typeLower === 'bit') {
-        bitVal = defaultVal === '((1))' ? '1' : '0'
     }
 
     if (isstr(defaultVal)) {
-        if (!isText && isFnDefault(defaultVal)) {
+        if (isFnDefault(defaultVal)) {
             return 'sequelize.fn(' + jsStr(defaultVal.replace(/\(\)$/, '')) + ')'
         }
-        if (!isText && RE_DATE_TYPE.test(typeLower) && isDateLiteral(defaultVal)) {
+        if (RE_DATE_TYPE.test(typeLower) && isDateLiteral(defaultVal)) {
             return 'sequelize.literal(' + jsStr(defaultVal) + ')'
         }
         if (bitVal !== null) {
             return jsStr(bitVal)
         }
-        //mssql之N'...'僅取其內容(N為mssql之Unicode字串前綴, 非內容), 其餘原樣為字串
-        let m = dialect === 'mssql' ? RE_MSSQL_N.exec(defaultVal) : null
-        return jsStr(m !== null ? m[1].replace(/''/g, '\'') : defaultVal)
+        //bit(n): 寫成字串者會逐字元當成位元組存入
+        if (isMysql(dialect) && /^bit\(/.test(typeLower) && RE_MYSQL_BITS.test(defaultVal)) {
+            return 'sequelize.literal(' + jsStr(defaultVal) + ')'
+        }
+        return jsStr(defaultVal)
     }
 
     if (bitVal !== null) {
@@ -178,10 +216,43 @@ let RE_NUMERIC = /^numeric/
 //RE_DEC_BARE, 只有名稱而不含精度之小數型別(postgres與mssql之describeTable所給者)
 let RE_DEC_BARE = /^(decimal|numeric)$/i
 
+//RE_FLOAT_MD, 帶位數與小數位之浮點數型別(mysql、mariadb之float(M,D)與double(M,D))
+let RE_FLOAT_MD = /^(float|double)\s*\(\s*\d+\s*,/
 
-//numFlags, 數值型別之unsigned與zerofill(mysql、mariadb)
-function numFlags(attr) {
+
+//isMysql, 是否為mysql或mariadb
+function isMysql(dialect) {
+    return dialect === 'mysql' || dialect === 'mariadb'
+}
+
+
+//numFlags, 數值型別之unsigned與zerofill: 只有mysql、mariadb有這兩個修飾, 其餘方言(sqlite之型別文字可為任意文字)不附加
+function numFlags(attr, dialect) {
+    if (!isMysql(dialect)) {
+        return ''
+    }
     return (/unsigned/.test(attr) ? '.UNSIGNED' : '') + (/zerofill/.test(attr) ? '.ZEROFILL' : '')
+}
+
+
+//RE_PG_ELEMENT, postgres陣列之元素型別中經型別對照表(renderType)者: 須為完整之內建型別名稱
+let RE_PG_ELEMENT = /^(smallint|integer|bigint|real|double precision|boolean|text|date|jsonb?|numeric(\([\d,-]+\))?|character( varying)?(\(\d+\))?|time(stamp)?(\(\d+\))? with(out)? time zone)$/
+
+//PG_ELEMENTS, postgres陣列之元素型別中另行對照者(bytea不在此: 以DataTypes.ARRAY(DataTypes.BLOB)寫入之內容與所給者不同)
+let PG_ELEMENTS = new Map([['uuid', 'DataTypes.UUID'], ['inet', 'DataTypes.INET'], ['cidr', 'DataTypes.CIDR'], ['macaddr', 'DataTypes.MACADDR'], ['citext', 'DataTypes.CITEXT']])
+
+
+//renderArray, postgres之陣列型別(如integer[]; 宣告為多維者逐維加[])轉為DataTypes.ARRAY(元素型別); 元素型別沒有對應者(列舉、範圍、位元、間隔、bytea等)回傳null
+function renderArray(type) {
+    let el = type.toLowerCase().replace(/\[\]$/, '')
+    let expr = PG_ELEMENTS.get(el) || null
+    if (/\[\]$/.test(el)) {
+        expr = renderArray(el)
+    }
+    else if (RE_PG_ELEMENT.test(el)) {
+        expr = renderType(el, 'postgres')
+    }
+    return expr === null ? null : 'DataTypes.ARRAY(' + expr + ')'
 }
 
 
@@ -200,11 +271,25 @@ function renderType(_val, dialect) {
     if (_attr === '') {
         val = jsPlain(_val)
     }
+    else if (dialect === 'postgres' && /\[\]$/.test(_attr)) {
+        val = renderArray(_attr) || val
+    }
+    else if (dialect === 'postgres' && _attr === 'bit(1)') {
+        //postgres之bit(n)讀回為'0'與'1'組成之文字, 亦只收此種文字(不收布林), n為1者同, 故維持型別名稱
+        val = jsStr(_val, '"')
+    }
     else if (_attr === 'boolean' || _attr === 'bit(1)' || _attr === 'bit') {
         val = 'DataTypes.BOOLEAN'
     }
     else if (_attr.match(/^(smallint|mediumint|tinyint|int)/)) {
-        val = 'DataTypes.INTEGER' + jsLen(_attr) + numFlags(_attr)
+        val = 'DataTypes.INTEGER' + jsLen(_attr) + numFlags(_attr, dialect)
+    }
+    else if (_attr === 'money' && dialect !== 'postgres') {
+        //postgres之money讀回為含貨幣符號之文字(如'$1.50'), 不是數字, 維持型別名稱
+        val = 'DataTypes.DECIMAL(19, 4)'
+    }
+    else if (_attr === 'smallmoney') {
+        val = 'DataTypes.DECIMAL(10, 4)'
     }
     else if (_attr.match(/^bigint/)) {
         val = 'DataTypes.BIGINT'
@@ -232,17 +317,20 @@ function renderType(_val, dialect) {
     else if (_attr === 'date') {
         val = 'DataTypes.DATEONLY'
     }
-    else if (_attr.match(/^(date|timestamp)/)) {
+    else if (_attr.match(/^(date|timestamp|smalldatetime)/)) {
         val = 'DataTypes.DATE'
     }
     else if (_attr.match(/^(time)/)) {
         val = 'DataTypes.TIME'
     }
+    else if (isMysql(dialect) && RE_FLOAT_MD.test(_attr)) {
+        val = (_attr[0] === 'f' ? 'DataTypes.FLOAT' : 'DataTypes.DOUBLE') + jsDec(_attr) + numFlags(_attr, dialect)
+    }
     else if (_attr.match(/^(float|float4)/)) {
         val = 'DataTypes.FLOAT'
     }
     else if (isDecimal(_attr, dialect)) {
-        val = 'DataTypes.DECIMAL' + jsDec(_attr) + numFlags(_attr)
+        val = 'DataTypes.DECIMAL' + jsDec(_attr) + numFlags(_attr, dialect)
     }
     else if (_attr.match(/^(float8|double precision|numeric)/)) {
         val = 'DataTypes.DOUBLE'
@@ -260,6 +348,15 @@ function renderType(_val, dialect) {
         val = 'DataTypes.GEOMETRY'
     }
     return val
+}
+
+
+//renderUserType, postgres之使用者或擴充套件所定義之型別(名稱可帶schema): geometry與citext有對應之DataTypes, 其餘為型別名稱之字串
+function renderUserType(type) {
+    if (/^(\w+\.)?geometry(\(|$)/i.test(type)) {
+        return 'DataTypes.GEOMETRY'
+    }
+    return /^(\w+\.)?citext$/i.test(type) ? 'DataTypes.CITEXT' : jsStr(type, '"')
 }
 
 
@@ -318,12 +415,61 @@ AutoSequelize.prototype.build = function(cb) {
         cb(err)
     }
 
-    //sqliteTableInfo, sqlite之PRAGMA table_info(各欄之名稱、原始預設值、主鍵次序pk); 不經sequelize之紀錄(logging:false)
+    //sqliteTableInfo, sqlite之PRAGMA table_xinfo(各欄之名稱、型別、原始預設值、主鍵次序pk, 以及hidden: 2與3為生成欄, table_info不列出; 1為虛擬表之隱藏欄, 虛擬表不能有生成欄, 其描述由describeTable給出而不含隱藏欄); 不經sequelize之紀錄(logging:false)
     function sqliteTableInfo(table) {
-        return self.sequelize.query('PRAGMA table_info(' + dialects.sqlite.quoteIdent(table) + ');', {
+        return self.sequelize.query('PRAGMA table_xinfo(' + dialects.sqlite.quoteIdent(table) + ');', {
             type: self.sequelize.QueryTypes.SELECT,
             raw: true,
             logging: false
+        })
+    }
+
+    //describeGenerated, 含生成欄之表之欄位描述, 形狀與次序同describeTable: sequelize之describeTable不列生成欄, 而該欄有索引或外鍵時即拋錯, 故由table_xinfo之列與索引、外鍵查詢組成
+    function describeGenerated(table, rows) {
+        return self.queryInterface.showIndex(table).then(function(indexes) {
+            return self.queryInterface.getForeignKeyReferencesForTable(table).then(function(fks) {
+                let fields = {}
+                _.each(rows, function(r) {
+                    let fd = { type: r.type, allowNull: r.notnull === 0, defaultValue: undefined, primaryKey: r.pk !== 0, unique: false }
+                    if (r.type === 'TINYINT(1)' && /^[01]$/.test(r.dflt_value)) {
+                        fd.defaultValue = r.dflt_value === '1'
+                    }
+                    if (r.hidden > 1) {
+                        GENERATED.add(fd)
+                    }
+                    setOwnKey(fields, r.name, fd)
+                })
+                _.each(indexes, function(index) {
+                    _.each(index.fields, function(f) {
+                        let fd = getOwn(fields, f.attribute)
+                        if (fd !== undefined) fd.unique = index.unique
+                    })
+                })
+                _.each(fks, function(fk) {
+                    getOwn(fields, fk.columnName).references = { model: fk.referencedTableName, key: fk.referencedColumnName }
+                })
+                return fields
+            })
+        })
+    }
+
+    //describeSqlite, sqlite之欄位描述: 有生成欄者見describeGenerated, 其餘為describeTable; 預設值依原文判讀
+    //(describeTable以replace(/'/g, '')去除預設值內所有單引號, TINYINT(1)之預設值除0與1外皆遺失; 為0與1者已轉為布林, 維持)
+    function describeSqlite(table) {
+        return sqliteTableInfo(table).then(function(rows) {
+            let hasGenerated = _.some(rows, function(r) {
+                return r.hidden > 1
+            })
+            let described = hasGenerated ? describeGenerated(table, rows) : self.queryInterface.describeTable(table, self.options.schema)
+            return described.then(function(fields) {
+                _.each(rows, function(r) {
+                    let fd = getOwn(fields, r.name)
+                    if (fd !== undefined && isstr(r.dflt_value) && !_.isBoolean(fd.defaultValue)) {
+                        setKnown(fd, readSqlite(r.dflt_value), r.dflt_value)
+                    }
+                })
+                return fields
+            })
         })
     }
 
@@ -344,27 +490,6 @@ AutoSequelize.prototype.build = function(cb) {
             return _.map(rows, function(r) {
                 if (isstr(r.to) || pks.get(r.table).length !== sizes[r.id]) return r
                 return _.assign({}, r, { to: pks.get(r.table)[r.seq] })
-            })
-        })
-    }
-
-    //fixSqliteDefaults, sqlite之describeTable以replace(/'/g, '')去除預設值內所有單引號(sequelize sqlite/query.js), 預設值之單引號因而遺失;
-    //另以PRAGMA table_info取原始之預設值: 為文字者還原其內容(見sqliteText), 其餘(如(datetime('now')))取原文; 其餘方言不受影響
-    function fixSqliteDefaults(table, fields) {
-        return sqliteTableInfo(table).then(function(rows) {
-            let orig = new Map()
-            _.each(rows, function(r) {
-                orig.set(r.name, r.dflt_value)
-            })
-            _.each(_.keys(fields), function(f) {
-                let fd = getOwn(fields, f)
-                let o = orig.get(f)
-                if (!isstr(fd.defaultValue) || !isstr(o)) return
-                let text = sqliteText(o)
-                fd.defaultValue = text !== null ? text : o
-                if (text !== null) {
-                    TEXT_DEFAULTS.add(fd)
-                }
             })
         })
     }
@@ -412,16 +537,55 @@ AutoSequelize.prototype.build = function(cb) {
         })
     }
 
-    function mapTable(table, _callback) {
-        self.queryInterface.describeTable(table, self.options.schema).then(function(fields) {
-            fields = restoreProto(fields)
-            if (self.sequelize.options.dialect === 'sqlite') {
-                return fixSqliteDefaults(table, fields).then(function() {
-                    return fields
-                })
-            }
-            return fillPrecision(table, fields)
+    //isUserType, postgres之欄是否為使用者或擴充套件所定義而非列舉之型別(列舉者另有special)
+    function isUserType(fd) {
+        return fd.type === 'USER-DEFINED' && _.isEmpty(fd.special)
+    }
+
+    //fillCatalog, postgres與mssql之describeTable所給之預設值已被刪去引號與轉型, postgres之陣列與使用者定義之型別另只給'ARRAY'與'USER-DEFINED':
+    //有這些欄之表另以一次查詢取得原文; 查無該欄者維持所描述者
+    function fillCatalog(table, fields) {
+        let dialect = self.sequelize.options.dialect
+        let need = _.some(_.keys(fields), function(f) {
+            let fd = getOwn(fields, f)
+            return isstr(fd.defaultValue) || (dialect === 'postgres' && (fd.type === 'ARRAY' || isUserType(fd)))
+        })
+        if (!defaultSchema || !need) return fields
+        return self.sequelize.query(self.dialect.getColumnsQuery(table, schemaOf(table)), {
+            type: self.sequelize.QueryTypes.SELECT,
+            raw: true
+        }).then(function(rows) {
+            _.each(rows, function(r) {
+                let fd = getOwn(fields, String(r.column_name))
+                if (fd === undefined) return
+                if (isstr(fd.defaultValue)) {
+                    setKnown(fd, dialect === 'mssql' ? readMssql(r.column_default) : readPostgres(r.column_default), r.column_default)
+                }
+                if (dialect !== 'postgres') return
+                if (/\[\]$/.test(r.column_type) && fd.type === 'ARRAY') {
+                    fd.type = renderArray(r.column_type) === null ? r.column_type : r.column_type.toUpperCase()
+                }
+                else if (fd.type === 'ARRAY' || isUserType(fd)) {
+                    fd.type = r.column_type
+                    USER_TYPES.add(fd)
+                }
+            })
+            return fields
+        })
+    }
+
+    //describeOther, sqlite以外之欄位描述: describeTable之結果, 另補精度與原文
+    function describeOther(table) {
+        return self.queryInterface.describeTable(table, self.options.schema).then(function(fields) {
+            return fillPrecision(table, restoreProto(fields))
         }).then(function(fields) {
+            return fillCatalog(table, fields)
+        })
+    }
+
+    function mapTable(table, _callback) {
+        let described = self.sequelize.options.dialect === 'sqlite' ? describeSqlite(table) : describeOther(table)
+        described.then(function(fields) {
             setOwnKey(self.tables, String(table), fields)
             _callback()
         }, _callback)
@@ -635,7 +799,7 @@ AutoSequelize.prototype.run = function(callback) {
 
                 // ENUMs: postgres(USER-DEFINED加special)與mysql(型別字串ENUM('a','b'))之列舉值皆重新組成字串字面值, enumLit為null者非列舉型別
                 let enumLit = null
-                if (fd.type === 'USER-DEFINED' && !!fd.special && _.isArray(fd.special)) {
+                if (fd.type === 'USER-DEFINED' && _.isArray(fd.special) && fd.special.length > 0) {
                     enumLit = jsEnum(fd.special, quoteWrapper)
                     fd.type = enumLit
                 }
@@ -651,18 +815,41 @@ AutoSequelize.prototype.run = function(callback) {
                     }
                 }
 
+                //typeExpr, 本欄之型別運算式: 模型檔、預設值之寫法與typescript之欄位型別皆以此為準
+                let typeExpr = ''
+                if (enumLit !== null) {
+                    typeExpr = 'DataTypes.' + enumLit
+                }
+                else {
+                    typeExpr = USER_TYPES.has(fd) ? renderUserType(fd.type) : renderType(fd.type, self.sequelize.options.dialect)
+                }
+
                 // typescript
                 let tsAllowNull = ''
-                let tsVal = ''
 
                 let isUnique = fd.foreignKey && fd.foreignKey.isUnique
+
+                //isSerialKey, 主鍵之自動編號欄: 取外鍵查詢逐列判斷之結果(同一欄有數列者, 任一列成立即是)
+                let isSerialKey = _.get(fd, 'foreignKey.isSerialKey') === true
+
+                //val_text, 預設值之寫法: 自動編號欄之預設值即其序列, 不寫出
+                let val_text = null
+                if (!isSerialKey) {
+                    let known = KNOWN.get(fd)
+                    val_text = known !== undefined ? renderKnown(known, _.toString(fd.type), typeExpr, self.sequelize.options.dialect) : renderDefault(defaultVal, _.toString(fd.type).toLowerCase(), self.sequelize.options.dialect)
+                }
+
+                //dbFills, 值只能由資料庫填入之欄(生成欄, 以及預設值為DB_FILLS者): 於sequelize沒有對應之屬性, 以註解標明; 不給值時sequelize不寫入該欄
+                let isGenerated = GENERATED.has(fd)
+                let dbFills = isGenerated || val_text === DB_FILLS
+                if (dbFills) {
+                    buf += spaces + spaces + spaces + (isGenerated ? '// generated column: the database computes the value, do not give one\n' : '// default value: the database fills it in when no value is given\n')
+                }
 
                 //isPrimaryKey, 以欄位描述之primaryKey為準(兼為外鍵者亦同); 外鍵查詢逐欄列出主鍵約束之方言(listsPrimaryKey), 該欄有查詢結果而無主鍵之列者不是主鍵
                 let isPrimaryKey = fd.primaryKey === true && (!fd.foreignKey || !self.dialect.listsPrimaryKey || !!fd.foreignKey.isPrimaryKey)
 
                 _.each(fieldAttr, function(attr, x) {
-                    let isSerialKey = fd.foreignKey && isfun(self.dialect.isSerialKey) && self.dialect.isSerialKey(fd.foreignKey)
-
                     // We don't need the special attribute from postgresql describe table..
                     //sqlite之描述另含references物件, 外鍵由下方之foreignKey寫出
                     if (attr === 'special' || attr === 'references') {
@@ -670,10 +857,15 @@ AutoSequelize.prototype.run = function(callback) {
                     }
 
                     if (attr === 'foreignKey') {
-                        if (isSerialKey) {
+                        //描述已給autoIncrement: true者(mssql、mysql、mariadb)不重複寫出
+                        let addSerial = isSerialKey && fd.autoIncrement !== true
+                        if (addSerial) {
                             buf += spaces + spaces + spaces + 'autoIncrement: true'
                         }
-                        else if (foreignKey.isForeignKey) {
+                        if (foreignKey.isForeignKey) {
+                            if (addSerial) {
+                                buf += ',\n'
+                            }
                             let link = fd[attr].foreignSources
                             buf += spaces + spaces + spaces + 'references: {\n'
                             if (self.dialect.defaultSchema && link.target_schema !== link.source_schema) {
@@ -689,7 +881,7 @@ AutoSequelize.prototype.run = function(callback) {
                             buf += spaces + spaces + spaces + spaces + 'key: ' + jsStr(link.target_column) + '\n'
                             buf += spaces + spaces + spaces + '}'
                         }
-                        else return true
+                        else if (!addSerial) return true
                     }
                     else if (attr === 'primaryKey') {
                         if (isPrimaryKey) {
@@ -698,33 +890,27 @@ AutoSequelize.prototype.run = function(callback) {
                         else return true
                     }
                     else if (attr === 'allowNull') {
-                        buf += spaces + spaces + spaces + attr + ': ' + jsVal(fd[attr])
+                        //由資料庫填入者: 寫成不可空時, sequelize於新增時即以缺值拒絕
+                        buf += spaces + spaces + spaces + attr + ': ' + jsVal(dbFills || fd[attr])
                         if (self.options.typescript) tsAllowNull = fd[attr]
                     }
+                    else if (attr === 'autoIncrement' && _.isBoolean(fd[attr])) {
+                        buf += spaces + spaces + spaces + attr + ': ' + jsVal(fd[attr])
+                    }
                     else if (attr === 'defaultValue') {
-                        if (self.sequelize.options.dialect === 'mssql' && isstr(defaultVal) && defaultVal.toLowerCase() === '(newid())') {
-                            defaultVal = null // disable adding "default value" attribute for UUID fields if generating for MS SQL
-                        }
-
-                        if (isSerialKey) return true
-
-                        let val_text = renderDefault(defaultVal, _.toString(fd.type).toLowerCase(), self.sequelize.options.dialect, TEXT_DEFAULTS.has(fd))
-
-                        if (val_text === null) {
+                        if (val_text === null || val_text === DB_FILLS) {
                             return true
                         }
                         else {
                             buf += spaces + spaces + spaces + attr + ': ' + val_text
                         }
                     }
-                    else if (attr === 'type' && enumLit !== null) {
-                        buf += spaces + spaces + spaces + attr + ': DataTypes.' + enumLit
+                    else if (attr === 'type') {
+                        buf += spaces + spaces + spaces + attr + ': ' + typeExpr
                     }
                     else {
-                        //型別字串依型別對應表轉為DataTypes, 其餘屬性(comment、autoIncrement、unique等)之值不是型別, 不經型別對應表
-                        let val = attr === 'type' ? renderType(fd[attr], self.sequelize.options.dialect) : jsPlain(fd[attr])
-                        buf += spaces + spaces + spaces + jsProp(attr) + ': ' + val
-                        if (self.options.typescript) tsVal = val
+                        //其餘屬性(comment、unique等)之值不是型別, 不經型別對應表
+                        buf += spaces + spaces + spaces + jsProp(attr) + ': ' + jsPlain(fd[attr])
                     }
 
                     buf += ','
@@ -749,7 +935,7 @@ AutoSequelize.prototype.run = function(callback) {
                 out += '\n'
 
                 // typescript, get definition for this field
-                if (self.options.typescript) tsTableDef += tsHelper.def.getMemberDefinition(spaces, fieldName, tsVal, tsAllowNull)
+                if (self.options.typescript) tsTableDef += tsHelper.def.getMemberDefinition(spaces, fieldName, typeExpr, tsAllowNull)
             })
 
             out += spaces + '}'

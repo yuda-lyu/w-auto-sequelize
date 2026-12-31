@@ -74,55 +74,38 @@ function getTableDefinition(tsTableDefAttr, tableName) {
     return tableDef
 }
 
+//TS_TYPES, 型別運算式(DataTypes之名稱)對應之typescript型別; 不在表內者(JSON、GEOMETRY、以字串寫出之型別等)為any
+let TS_TYPES = new Map([
+    ['BOOLEAN', 'boolean'],
+    ['INTEGER', 'number'],
+    ['BIGINT', 'number'],
+    ['REAL', 'number'],
+    ['FLOAT', 'number'],
+    ['DECIMAL', 'number'],
+    ['DOUBLE', 'number'],
+    ['STRING', 'string'],
+    ['CHAR', 'string'],
+    ['TEXT', 'string'],
+    ['CITEXT', 'string'],
+    ['ENUM', 'string'],
+    ['TIME', 'string'],
+    ['DATEONLY', 'string'],
+    ['DATE', 'Date'],
+    ['UUIDV4', 'string'],
+    ['UUID', 'string']
+])
+
+//tsTypeOf, 模型檔之型別運算式對應之typescript型別: 陣列為其元素型別, 每一維加一個[]
+function tsTypeOf(val) {
+    let m = /^((?:DataTypes\.ARRAY\()*)DataTypes\.(\w+)/.exec(val)
+    let t = m === null ? undefined : TS_TYPES.get(m[2])
+    return t === undefined ? 'any' : t + rep('[]', m[1].split('(').length - 1)
+}
+
 // doing this in ts helper to not clutter up main index if statement
 function getMemberDefinition(spaces, fieldName, val, allowNull) {
     if (fieldName === undefined) return ''
-    let m = '\n' + spaces + fieldName + (allowNull === true ? '?:' : ':')
-
-    if (val === undefined) {
-        m += 'any'
-    }
-    else if (val.indexOf('DataTypes.BOOLEAN') > -1) {
-        m += 'boolean'
-    }
-    else if (val.indexOf('DataTypes.INTEGER') > -1) {
-        m += 'number'
-    }
-    else if (val.indexOf('DataTypes.BIGINT') > -1) {
-        m += 'number'
-    }
-    else if (val.indexOf('DataTypes.STRING') > -1) {
-        m += 'string'
-    }
-    else if (val.indexOf('DataTypes.CHAR') > -1) {
-        m += 'string'
-    }
-    else if (val.indexOf('DataTypes.REAL') > -1) {
-        m += 'number'
-    }
-    else if (val.indexOf('DataTypes.TEXT') > -1) {
-        m += 'string'
-    }
-    else if (val.indexOf('DataTypes.DATE') > -1) {
-        m += 'Date'
-    }
-    else if (val.indexOf('DataTypes.FLOAT') > -1) {
-        m += 'number'
-    }
-    else if (val.indexOf('DataTypes.DECIMAL') > -1) {
-        m += 'number'
-    }
-    else if (val.indexOf('DataTypes.DOUBLE') > -1) {
-        m += 'number'
-    }
-    else if (val.indexOf('DataTypes.UUIDV4') > -1) {
-        m += 'string'
-    }
-    else {
-        m += 'any'
-    }
-
-    return m + ';'
+    return '\n' + spaces + fieldName + (allowNull === true ? '?:' : ':') + tsTypeOf(val) + ';'
 }
 
 exports.def = {

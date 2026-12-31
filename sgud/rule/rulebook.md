@@ -11,6 +11,9 @@
 | `rulebook.md`(本檔) | 輸出資料夾與查詢失敗即拒絕、相依升版、連線關閉、建表清單、改動範圍與測試對照、變異驗證 | 〈索引〉、R9～R11、R14、R15、〈改動範圍 → 測試〉、〈測試依賴〉、〈變異驗證〉 |
 | `rulebook_diag.md` | 診斷輸出單一出口、預設安全、logging、logDetail、funLog、遮罩、回傳契約、依dspec之對照 | R1～R8 |
 | `rulebook_text.md` | 資料庫內之文字只是字串、單一出口js-str、SQL跳脫、參數檢核與檔名 | R12、R13 |
+| `rulebook_result.md` | 主鍵與外鍵、寫檔、結果之次序 | R16～R18 |
+| `rulebook_type.md` | 小數欄、多個schema、預設值之形狀判斷(mysql、mariadb) | R19～R21 |
+| `rulebook_model.md` | 預設值原文、型別對照、生成欄、自動編號、相對路徑 | R22～R26 |
 
 ## 索引
 
@@ -33,6 +36,7 @@
 | R15 | 建表清單之元素形狀:字串或`{ tableName, schema }`物件,一律經`tableNameOf`取表名字串;同名而分屬不同schema之表以固定訊息拒絕 | `test/api-mariadb.test.mjs`、`unit-modelfile`(U10、U13)、`api-result`(R15) |
 | R16~R18 | 主鍵兼外鍵、省略目標欄之外鍵、空白欄名;寫檔之結算與同時數上限;`tables`、`foreignKeys`之次序 | 見分冊`rulebook_result.md` |
 | R19~R21 | 小數欄之型別與精度;多個schema之資料庫(`opt.schema`、外鍵查詢);預設值之判讀 | 見分冊`rulebook_type.md` |
+| R22~R26 | 預設值依資料庫之原文判讀;型別對照;sqlite生成欄;自動編號;相對路徑於呼叫當時定案 | 見分冊`rulebook_model.md`(`api-default`、`unit-types`、`api-generated`、`api-cwd`) |
 
 ## R9 輸出資料夾建立失敗即reject(排程第188項①,2026-10-31)
 
@@ -109,7 +113,7 @@
 
 ## 改動範圍 → 測試
 
-本套件無瀏覽器e2e.改建表清單之處理(`processTablesCore`、`tableNameOf`)者,另跑`api-mariadb`.改`src/WAutoSequelize.mjs`、`src/auto-sequelize.js`、`src/getSqlStmt.mjs`任一者,跑`unit-diaglog`、`api-diaglog`、`api-diaglog-wire`與`api-reject`四檔(皆為sqlite,另`api-diaglog-wire`含一案連`127.0.0.1:1`被拒之mssql真實驅動錯誤,無docker、不動使用者容器),改寫檔(`write`)者另跑`api-write`,改主鍵、外鍵、結果次序或表清單者另跑`api-result`;改型別與精度者另跑`unit-decimal`,改schema與外鍵查詢者另跑`unit-schema`,改預設值者另跑`api-default`,改`src/`之匯入或`package.json`之`dependencies`者另跑`unit-deps`;以及R12、R13之`api-modelfile`、`unit-modelfile`、`unit-jsstr`、`api-params`、`unit-wrapguard`、`unit-compare`與R14之`api-close`;改寫入模型檔之任何外來文字站點須同步更新`unit-wrapguard`之`PINS`;改`src/dialects.js`、`sql-string.js`、`ts-helper.js`(模型文字產生)另須比對`golden-contract.json`(R7).升版wsemi後三檔須重跑(`_diagCases`語料隨wsemi更新).升版`sequelize`、`mssql`(`tedious`)、`lodash`須另做R11之前後對照(升版前先取基準).全套:`npm test`.
+本套件無瀏覽器e2e.改建表清單之處理(`processTablesCore`、`tableNameOf`)者,另跑`api-mariadb`.改`src/WAutoSequelize.mjs`、`src/auto-sequelize.js`、`src/getSqlStmt.mjs`任一者,跑`unit-diaglog`、`api-diaglog`、`api-diaglog-wire`與`api-reject`四檔(皆為sqlite,另`api-diaglog-wire`含一案連`127.0.0.1:1`被拒之mssql真實驅動錯誤,無docker、不動使用者容器),改寫檔(`write`)者另跑`api-write`,改主鍵、外鍵、結果次序或表清單者另跑`api-result`;改型別與精度者另跑`unit-decimal`,改schema與外鍵查詢者另跑`unit-schema`,改預設值者另跑`api-default`,改型別對照、自動編號與外鍵者另跑`unit-types`,改sqlite之描述者另跑`api-generated`,改路徑者另跑`api-cwd`,改`src/`之匯入或`package.json`之`dependencies`者另跑`unit-deps`;以及R12、R13之`api-modelfile`、`unit-modelfile`、`unit-jsstr`、`api-params`、`unit-wrapguard`、`unit-compare`與R14之`api-close`;改寫入模型檔之任何外來文字站點須同步更新`unit-wrapguard`之`PINS`;改`src/dialects.js`、`default-value.js`、`ts-helper.js`(模型文字產生)另須比對`golden-contract.json`(R7).升版wsemi後三檔須重跑(`_diagCases`語料隨wsemi更新).升版`sequelize`、`mssql`(`tedious`)、`lodash`須另做R11之前後對照(升版前先取基準).全套:`npm test`.
 
 ## 測試依賴
 

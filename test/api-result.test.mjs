@@ -129,12 +129,12 @@ describe('api-result (R16 主鍵與外鍵、R18 結果之次序、R15 同名表)
             assert.deepStrictEqual(keysOf(g.models['c.js']), { id: [true, null], x: [false, 'PAR.Pid'] })
         })
 
-        //infoOf, 執行fn期間記錄各表之PRAGMA table_info查詢(本套件所發者; describeTable所發者為大寫且帶反引號); fail為真時第一次即失敗(外鍵查詢先於描述表, 第一次必為查父表)
+        //infoOf, 執行fn期間記錄各表之PRAGMA table_xinfo查詢(本套件所發者; describeTable所發者為大寫且帶反引號); fail為真時第一次即失敗(外鍵查詢先於描述表, 第一次必為查父表)
         async function infoOf(fn, fail = false) {
             let qs = []
             let orig = Sequelize.prototype.query
             let restore = patch(Sequelize.prototype, 'query', function(sql, ...rest) {
-                let m = typeof sql === 'string' ? /^PRAGMA table_info\((.*)\);$/.exec(sql) : null
+                let m = typeof sql === 'string' ? /^PRAGMA table_xinfo\((.*)\);$/.exec(sql) : null
                 if (m) {
                     qs.push(m[1])
                     if (fail) {

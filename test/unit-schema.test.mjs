@@ -60,7 +60,7 @@ describe('unit-schema (R20 多個schema之資料庫)', function() {
                 assert.equal(r.err, null, String(r.err && r.err.message))
                 let fk = r.sqls.filter(isFk)
                 assert.equal(fk.length, 1)
-                assert.ok(norm(fk[0]).endsWith(`n.nspname = '${s}' AND t.relname = 't')`), norm(fk[0]))
+                assert.ok(norm(fk[0]).endsWith(`n.nspname = '${s}' AND t.relname = 't') ORDER BY (o.contype = 'f'), k.ord DESC, o.oid`), norm(fk[0]))
                 let pr = r.sqls.filter(isPrecision)
                 assert.equal(pr.length, 1)
                 assert.ok(norm(pr[0]).endsWith(`WHERE TABLE_SCHEMA = '${s}' AND TABLE_NAME = 't'`), norm(pr[0]))
@@ -213,14 +213,15 @@ describe('unit-schema (R20 多個schema之資料庫)', function() {
             }
         })
 
-        it('[對照] H3 mysql之查詢列: 另一資料庫同名表之列(extra為auto_increment)混入時該欄失去references, 只給本資料庫之列者保有', async function() {
+        it('H3 mysql之查詢列: 只給本資料庫之列者不為自動編號欄; 外鍵欄自己為auto_increment者, autoIncrement與references皆寫出', async function() {
             let own = { constraint_name: 'fk', source_schema: 'db1', source_table: 'db1', source_column: 'c', target_schema: 'db1', target_table: 'p', target_column: 'id', extra: '', column_key: 'MUL' }
             let desc = () => ({ t: mk([['c', col('INT(11)')]]) })
             let r = await inject({ dialect: 'mysql', tables: ['t'], desc: desc(), onQuery: () => [own] })
             let c = loadModel(r.text.t).attrs.c
             assert.deepEqual([plain(c.references), c.autoIncrement, c.unique], [{ model: 'p', key: 'id' }, undefined, undefined])
             let r2 = await inject({ dialect: 'mysql', tables: ['t'], desc: desc(), onQuery: () => [own, { ...own, extra: 'auto_increment' }] })
-            assert.equal(loadModel(r2.text.t).attrs.c.references, undefined)
+            let c2 = loadModel(r2.text.t).attrs.c
+            assert.deepEqual([plain(c2.references), c2.autoIncrement], [{ model: 'p', key: 'id' }, true])
         })
     })
 
